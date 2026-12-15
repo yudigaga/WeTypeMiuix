@@ -48,3 +48,11 @@
 ```
 
 调试 APK 输出到 `app/build/outputs/apk/debug/app-debug.apk`。
+
+## 赞助
+
+如果你喜欢这个项目，欢迎请我喝杯咖啡 ☕
+
+<a href="docs/assets/sponsor-wechat.png">
+  <img src="docs/assets/sponsor-wechat.png" alt="微信赞赏码" width="360" />
+</a>
