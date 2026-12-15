@@ -82,13 +82,17 @@ private val draftSaver = Saver<KeyboardSettings, String>(
     restore = { KeyboardSettings.fromJson(JSONObject(it)) },
 )
 
-private enum class FeatureSection(val title: Int, val summary: Int) {
+private enum class FeatureSection(
+    val title: Int,
+    val summary: Int,
+    val destination: SettingsDestination = SettingsDestination.Features,
+) {
     Gestures(R.string.gestures, R.string.gesture_section_hint),
     Feedback(R.string.feedback, R.string.feedback_section_hint),
     BottomBar(R.string.bottom_bar, R.string.bottom_bar_section_hint),
     ClipboardFilters(R.string.system_clipboard_settings, R.string.system_clipboard_settings_hint),
     WeTypeClipboard(R.string.wetype_clipboard_settings, R.string.wetype_clipboard_settings_hint),
-    Backup(R.string.backup_section, R.string.backup_section_hint),
+    Backup(R.string.backup_section, R.string.backup_section_hint, SettingsDestination.About),
 }
 
 @Composable
@@ -97,8 +101,9 @@ private fun SettingsScreen(state: SettingsState, module: ModuleApplication) {
     val settings = state.settings
     var draft by rememberSaveable(stateSaver = draftSaver) { mutableStateOf(settings) }
     var draftBase by rememberSaveable(stateSaver = draftSaver) { mutableStateOf(settings) }
-    var destination by rememberSaveable { mutableStateOf(SettingsDestination.Home) }
+    var selectedDestination by rememberSaveable { mutableStateOf(SettingsDestination.Home) }
     var feature by rememberSaveable { mutableStateOf<FeatureSection?>(null) }
+    val destination = feature?.destination ?: selectedDestination
     val pageState = rememberSaveableStateHolder()
     val maintenanceScope = rememberCoroutineScope()
     var restarting by remember { mutableStateOf<RestartTarget?>(null) }
@@ -143,13 +148,13 @@ private fun SettingsScreen(state: SettingsState, module: ModuleApplication) {
         }
     }
 
-    fun navigate(to: SettingsDestination, section: FeatureSection? = null) {
-        destination = to
-        feature = section
+    fun navigate(to: SettingsDestination) {
+        selectedDestination = to
+        feature = null
     }
 
     fun back() {
-        if (feature != null) navigate(SettingsDestination.Features) else navigate(SettingsDestination.Home)
+        navigate(feature?.destination ?: SettingsDestination.Home)
     }
 
     BackHandler(destination != SettingsDestination.Home) { back() }
@@ -213,7 +218,7 @@ private fun SettingsScreen(state: SettingsState, module: ModuleApplication) {
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         SettingsNoticeText(state.notice)
-                        if (!connected && (destination == SettingsDestination.Theme || destination == SettingsDestination.Features)) {
+                        if (!connected && (feature != null || destination == SettingsDestination.Theme || destination == SettingsDestination.Features)) {
                             Text(
                                 text = stringResource(R.string.settings_read_only),
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -221,42 +226,42 @@ private fun SettingsScreen(state: SettingsState, module: ModuleApplication) {
                                 modifier = Modifier.padding(horizontal = 4.dp),
                             )
                         }
-                        when (destination) {
-                            SettingsDestination.Home -> {
-                                FrameworkCard(state, module::reconnect)
-                                MaintenanceCard(
-                                    restarting = restarting,
-                                    launcherHidden = launcherHidden,
-                                    updatingLauncher = updatingLauncher,
-                                    onRestart = ::restart,
-                                    onLauncherHiddenChange = ::setLauncherHidden,
-                                )
-                            }
-                            SettingsDestination.Theme -> {
-                                KeyboardAppearancePreview(draft)
-                                AppearancePanel(draft, { draft = it }, editable)
-                            }
-                            SettingsDestination.Features -> when (feature) {
-                                null -> FeatureList { navigate(SettingsDestination.Features, it) }
-                                FeatureSection.Gestures -> SwipePanel(draft, { draft = it }, editable)
-                                FeatureSection.Feedback -> FeedbackPanel(draft, { draft = it }, editable) {
-                                    importSound.launch(arrayOf("audio/*", "application/octet-stream"))
+                        when (feature) {
+                            null -> when (destination) {
+                                SettingsDestination.Home -> {
+                                    FrameworkCard(state, module::reconnect)
+                                    MaintenanceCard(
+                                        restarting = restarting,
+                                        launcherHidden = launcherHidden,
+                                        updatingLauncher = updatingLauncher,
+                                        onRestart = ::restart,
+                                        onLauncherHiddenChange = ::setLauncherHidden,
+                                    )
                                 }
-                                FeatureSection.BottomBar -> BottomBarPanel(draft, { draft = it }, editable)
-                                FeatureSection.ClipboardFilters -> ClipboardSettingsPanel(draft, { draft = it }, editable, system = true)
-                                FeatureSection.WeTypeClipboard -> ClipboardSettingsPanel(draft, { draft = it }, editable, system = false)
-                                FeatureSection.Backup -> {
-                                    BackupPanel(draft, { draft = it }, editable, {
-                                        exportBackup.launch("WeTypeMiuix-settings.json")
-                                    }, {
-                                        restoreBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
-                                    })
-                                    if (editable && draft != draft.reset() && !hasChanges) {
-                                        TextButton(text = stringResource(R.string.reset), onClick = { draft = draft.reset() })
-                                    }
+                                SettingsDestination.Theme -> {
+                                    KeyboardAppearancePreview(draft)
+                                    AppearancePanel(draft, { draft = it }, editable)
+                                }
+                                SettingsDestination.Features -> FeatureList { feature = it }
+                                SettingsDestination.About -> AboutPage(module) { feature = FeatureSection.Backup }
+                            }
+                            FeatureSection.Gestures -> SwipePanel(draft, { draft = it }, editable)
+                            FeatureSection.Feedback -> FeedbackPanel(draft, { draft = it }, editable) {
+                                importSound.launch(arrayOf("audio/*", "application/octet-stream"))
+                            }
+                            FeatureSection.BottomBar -> BottomBarPanel(draft, { draft = it }, editable)
+                            FeatureSection.ClipboardFilters -> ClipboardSettingsPanel(draft, { draft = it }, editable, system = true)
+                            FeatureSection.WeTypeClipboard -> ClipboardSettingsPanel(draft, { draft = it }, editable, system = false)
+                            FeatureSection.Backup -> {
+                                BackupPanel(draft, { draft = it }, editable, {
+                                    exportBackup.launch("WeTypeMiuix-settings.json")
+                                }, {
+                                    restoreBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                                })
+                                if (editable && draft != draft.reset() && !hasChanges) {
+                                    TextButton(text = stringResource(R.string.reset), onClick = { draft = draft.reset() })
                                 }
                             }
-                            SettingsDestination.About -> AboutPage(module)
                         }
                     }
                 }
@@ -343,7 +348,7 @@ private fun restartMessage(target: RestartTarget, outcome: RestartOutcome): Int 
 }
 
 @Composable
-private fun AboutPage(module: ModuleApplication) {
+private fun AboutPage(module: ModuleApplication, onOpenBackup: () -> Unit) {
     val uriHandler = LocalUriHandler.current
     val version = remember(module) { module.packageManager.getPackageInfo(module.packageName, 0).versionName.orEmpty() }
     val repository = stringResource(R.string.module_repository_slug)
@@ -364,13 +369,16 @@ private fun AboutPage(module: ModuleApplication) {
                 Toast.makeText(module, R.string.module_repository_open_failed, Toast.LENGTH_LONG).show()
             }
         })
+        ShortcutDivider()
+        FeatureEntry(FeatureSection.Backup) { onOpenBackup() }
     }
 }
 
 @Composable
 private fun FeatureList(openFeature: (FeatureSection) -> Unit) {
     Card(modifier = Modifier.fillMaxWidth()) {
-        for ((index, section) in FeatureSection.entries.withIndex()) {
+        val sections = FeatureSection.entries.filter { it.destination == SettingsDestination.Features }
+        for ((index, section) in sections.withIndex()) {
             if (index != 0) ShortcutDivider()
             FeatureEntry(section, openFeature)
         }
