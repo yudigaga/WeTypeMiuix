@@ -1,0 +1,252 @@
+package local.wetypemiuix.hook
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.media.SoundPool
+import android.os.ParcelFileDescriptor
+import android.util.Log
+import android.view.MotionEvent
+import android.view.View
+import io.github.libxposed.api.XposedInterface
+import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import local.wetypemiuix.HapticWaveform
+import local.wetypemiuix.Settings
+import local.wetypemiuix.keyboardFeedbackAudioAttributes
+import local.wetypemiuix.playKeyboardHaptic
+
+internal fun installFeedbackHooks(
+    api: XposedInterface,
+    loader: ClassLoader,
+    preferences: SharedPreferences,
+) {
+    val feedback = Class.forName("com.tencent.wetype.plugin.hld.utils.h1", false, loader)
+    val playSound = feedback.getDeclaredMethod(
+        "p3", Context::class.java, Int::class.java, Int::class.java, Float::class.java,
+    )
+    val playVibration = feedback.getDeclaredMethod("n3", View::class.java)
+    val samples by lazy { KeySoundSamples(api, preferences) }
+
+    api.hook(playSound).intercept { chain ->
+        val percent = preferences.getInt(Settings.KEY_SOUND, Settings.DEFAULT_PERCENT)
+            .coerceIn(Settings.MIN_SOUND, Settings.DEFAULT_PERCENT)
+        if (percent == 0) return@intercept null
+
+        val style = preferences.getInt(Settings.KEY_SOUND_STYLE, 0)
+        if (style == 0 && percent == Settings.DEFAULT_PERCENT) return@intercept chain.proceed()
+
+        val path = chain.args[1] as Int
+        val stockVolume = chain.args[3] as Float
+        val volume = (stockVolume * percent / Settings.DEFAULT_PERCENT).coerceIn(0f, 1f)
+        val sample = when (style) {
+            4 -> when (path) {
+                SOUND_ACTION -> Sample.MahjongAction
+                SOUND_DELETE -> Sample.MahjongDelete
+                in SOUND_CLICK..SOUND_CLICK_NEO9 -> Sample.MahjongClick
+                else -> null
+            }
+            Settings.SOUND_IMPORTED -> Sample.Imported
+            else -> null
+        }
+        if (sample != null) {
+            val revision = preferences.getInt(Settings.KEY_SOUND_REVISION, 0)
+            if (samples.play(chain.args[0] as Context, sample, revision, volume)) return@intercept null
+        }
+
+        val replacement = if (path in SOUND_CLICK..SOUND_CLICK_NEO9) {
+            when (style) {
+                1 -> SOUND_CLICK
+                2 -> SOUND_CLICK_ANDROID_14
+                3 -> SOUND_CLICK_NEO9
+                else -> path
+            }
+        } else {
+            path
+        }
+        if (replacement == path && percent == Settings.DEFAULT_PERCENT) return@intercept chain.proceed()
+
+        val arguments = chain.args.toTypedArray()
+        arguments[1] = replacement
+        arguments[3] = volume
+        chain.proceed(arguments)
+    }
+
+    api.hook(playVibration).intercept { chain ->
+        if (preferences.getBoolean(Settings.KEY_MUTE_VIBRATION, false)) return@intercept null
+        val mode = preferences.getInt(Settings.KEY_VIBRATION_MODE, 0)
+        val view = chain.args[0] as? View
+        if (mode == 0 || view == null || !playCustomVibration(view, mode, preferences)) {
+            chain.proceed()
+        } else {
+            null
+        }
+    }
+
+    installReleaseVibration(api, loader, feedback, preferences)
+}
+
+private class ReleaseVibration(val keyboard: View, val mode: Int, var played: Boolean = false)
+
+private fun installReleaseVibration(
+    api: XposedInterface,
+    loader: ClassLoader,
+    feedback: Class<*>,
+    preferences: SharedPreferences,
+) {
+    val keyboard = Class.forName("com.tencent.wetype.plugin.hld.keyboard.selfdraw.o", false, loader)
+    val key = Class.forName("com.tencent.wetype.plugin.hld.keyboard.selfdraw.j", false, loader)
+    val onTouch = keyboard.getDeclaredMethod("onTouch", View::class.java, MotionEvent::class.java)
+    val releaseKey = key.getDeclaredMethod("e")
+    val parentView = key.getDeclaredMethod("W")
+    val clickable = key.getDeclaredMethod("p")
+    val stockVibrationEnabled = feedback.getDeclaredMethod("U2")
+    val feedbackInstance by lazy { feedback.getDeclaredField("a").get(null) }
+    val release = ThreadLocal<ReleaseVibration>()
+
+    api.hook(onTouch).intercept { chain ->
+        val mode = preferences.getInt(Settings.KEY_VIBRATION_RELEASE_MODE, 0)
+        if (mode == 0 || preferences.getBoolean(Settings.KEY_MUTE_VIBRATION, false)) {
+            return@intercept chain.proceed()
+        }
+        val action = (chain.args[1] as? MotionEvent)?.actionMasked
+        if (action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_POINTER_UP) {
+            return@intercept chain.proceed()
+        }
+        if (stockVibrationEnabled.invoke(feedbackInstance) != true) return@intercept chain.proceed()
+
+        val previous = release.get()
+        release.set(ReleaseVibration(chain.thisObject as View, mode))
+        try {
+            chain.proceed()
+        } finally {
+            if (previous == null) release.remove() else release.set(previous)
+        }
+    }
+
+    api.hook(releaseKey).intercept { chain ->
+        val current = release.get()
+        val result = chain.proceed()
+        if (current != null && !current.played && parentView.invoke(chain.thisObject) === current.keyboard &&
+            clickable.invoke(chain.thisObject) == true
+        ) {
+            current.played = true
+            playCustomVibration(current.keyboard, current.mode, preferences, release = true)
+        }
+        result
+    }
+}
+
+private fun playCustomVibration(
+    view: View,
+    mode: Int,
+    preferences: SharedPreferences,
+    release: Boolean = false,
+): Boolean {
+    val duration = preferences.getInt(Settings.KEY_VIBRATION_DURATION, Settings.DEFAULT_VIBRATION_DURATION)
+    val amplitude = preferences.getInt(Settings.KEY_VIBRATION_AMPLITUDE, Settings.DEFAULT_VIBRATION_AMPLITUDE)
+    val waveform = preferences.getString(Settings.KEY_VIBRATION_WAVEFORM, HapticWaveform.DEFAULT) ?: HapticWaveform.DEFAULT
+    return playKeyboardHaptic(view, mode, duration, amplitude, release, waveform)
+}
+
+private enum class Sample(val frequencyHz: Int, val decayMs: Int) {
+    MahjongClick(960, 24),
+    MahjongDelete(610, 34),
+    MahjongAction(780, 39),
+    Imported(0, 0),
+}
+
+private class KeySoundSamples(private val api: XposedInterface, private val preferences: SharedPreferences) {
+    private data class Load(val id: Int, var ready: Boolean = false)
+
+    private val loads = mutableMapOf<Sample, Load>()
+    private var importedRevision = 0
+    private val pool = SoundPool.Builder()
+        .setMaxStreams(5)
+        .setAudioAttributes(keyboardFeedbackAudioAttributes)
+        .build()
+
+    init {
+        pool.setOnLoadCompleteListener { _, id, status ->
+            synchronized(this) {
+                val sample = loads.entries.firstOrNull { it.value.id == id } ?: return@synchronized
+                sample.value.ready = status == 0
+                if (status != 0) api.moduleLog(preferences, Log.WARN, "Could not decode key sound ${sample.key} (status $status)")
+            }
+        }
+    }
+
+    @Synchronized
+    fun play(context: Context, sample: Sample, revision: Int, volume: Float): Boolean {
+        if (sample == Sample.Imported) {
+            if (revision <= 0) return false
+            if (importedRevision != revision) {
+                loads.remove(sample)?.let { if (it.id != 0) pool.unload(it.id) }
+                importedRevision = revision
+            }
+        }
+        val load = loads.getOrPut(sample) { Load(load(context, sample, revision)) }
+        return load.ready && pool.play(load.id, volume, volume, 0, 0, 1f) != 0
+    }
+
+    private fun load(context: Context, sample: Sample, revision: Int): Int = try {
+        if (sample == Sample.Imported) {
+            api.openRemoteFile(Settings.customSoundName(revision)).use(::loadDescriptor)
+        } else {
+            val cache = context.createDeviceProtectedStorageContext().cacheDir
+            val file = File.createTempFile("wetype-key-", ".wav", cache)
+            try {
+                file.writeBytes(synthesizeTileClick(sample))
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use(::loadDescriptor)
+            } finally {
+                file.delete()
+            }
+        }
+    } catch (error: IOException) {
+        api.moduleLog(preferences, Log.WARN, "Could not read key sound $sample", error)
+        0
+    } catch (error: IllegalArgumentException) {
+        api.moduleLog(preferences, Log.WARN, "Could not load key sound $sample", error)
+        0
+    }
+
+    private fun loadDescriptor(descriptor: ParcelFileDescriptor): Int {
+        val length = descriptor.statSize
+        return if (length in 45..MAX_SAMPLE_BYTES) {
+            pool.load(descriptor.fileDescriptor, 0L, length, 1)
+        } else {
+            0
+        }
+    }
+}
+
+private fun synthesizeTileClick(sample: Sample): ByteArray {
+    val sampleRate = 22_050
+    val sampleCount = sampleRate * sample.decayMs * 2 / 1000
+    val dataBytes = sampleCount * 2
+    val wave = ByteBuffer.allocate(44 + dataBytes).order(ByteOrder.LITTLE_ENDIAN)
+    wave.put("RIFF".encodeToByteArray()).putInt(36 + dataBytes).put("WAVEfmt ".encodeToByteArray())
+    wave.putInt(16).putShort(1).putShort(1).putInt(sampleRate).putInt(sampleRate * 2).putShort(2).putShort(16)
+    wave.put("data".encodeToByteArray()).putInt(dataBytes)
+    for (i in 0 until sampleCount) {
+        val seconds = i.toDouble() / sampleRate
+        val phase = 2 * PI * sample.frequencyHz * seconds
+        val decay = exp(-seconds * 6500 / sample.decayMs)
+        val impact = sin(phase) * 0.63 + sin(phase * 2.37) * 0.25 + sin(phase * 5.11) * 0.12
+        wave.putShort((impact * decay * 24_000).roundToInt().toShort())
+    }
+    return wave.array()
+}
+
+// String resource IDs verified in WeType 4.0.2 (60201).
+private const val SOUND_ACTION = 2131821162
+private const val SOUND_CLICK = 2131821163
+private const val SOUND_CLICK_ANDROID_14 = 2131821164
+private const val SOUND_CLICK_NEO9 = 2131821165
+private const val SOUND_DELETE = 2131821166
+private const val MAX_SAMPLE_BYTES = 1_048_576L
