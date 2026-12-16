@@ -47,10 +47,14 @@ internal class ClipboardSourceIcons {
         }
     }
 
-    private fun loadBitmap(context: Context, pkg: String): Bitmap? = try {
-        val bytes = clipboardAppIcon(context, pkg) ?: context.packageManager.getApplicationIcon(pkg).toSourceIcon()
-        bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-    } catch (_: PackageManager.NameNotFoundException) {
-        null
+    private fun loadBitmap(context: Context, pkg: String): Bitmap? {
+        try {
+            return context.packageManager.getApplicationIcon(pkg).toSourceBitmap()
+        } catch (_: PackageManager.NameNotFoundException) {
+            // The source package may be outside the input method's package visibility.
+        } catch (_: RuntimeException) {
+            // The icon captured during the native clipboard read can still be used.
+        }
+        return clipboardAppIcon(context, pkg)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
     }
 }

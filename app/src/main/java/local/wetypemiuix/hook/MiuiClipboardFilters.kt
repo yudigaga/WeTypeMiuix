@@ -1,5 +1,6 @@
 package local.wetypemiuix.hook
 
+import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.content.res.Resources
@@ -13,10 +14,11 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
-import android.widget.ImageView
-import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.PopupWindow
 import android.widget.RelativeLayout
 import android.widget.TextView
@@ -55,8 +57,10 @@ internal fun XposedInterface.installMiuiClipboardFilters(
     val hooks = mutableListOf<XposedInterface.HookHandle>()
     try {
         val binding = ClipboardPanelBinding(popupClass)
+        val phraseSources = MiuiPhraseSources.install(loader)
         val popups = Collections.synchronizedMap(WeakHashMap<Any, WeakReference<FilteredClipboardPanel>>())
         val adapters = Collections.synchronizedMap(WeakHashMap<Any, WeakReference<FilteredClipboardPanel>>())
+        val phraseAdapters = Collections.synchronizedMap(WeakHashMap<Any, WeakReference<FilteredClipboardPanel>>())
 
         fun intercept(method: Executable, callback: XposedInterface.Hooker) {
             hooks += hook(method).intercept(callback)
@@ -78,14 +82,14 @@ internal fun XposedInterface.installMiuiClipboardFilters(
                         miuiClipboardMonetPalette(bar.context.isNightUi()) { role -> monetAssets.color(bar.resources, role) }
                     } else null
                     val panel = FilteredClipboardPanel(
-                        popup, adapter, binding, tabs, palette,
+                        popup, adapter, ime.applicationContext, binding, tabs, palette, phraseSources,
                         showSource = !preferences.getBoolean(Settings.KEY_MIUI_CLIPBOARD_HIDE_SOURCE, false),
                         showSearch = !preferences.getBoolean(Settings.KEY_MIUI_CLIPBOARD_HIDE_SEARCH, false),
                     )
                     popups[popup] = WeakReference(panel)
                     adapters[adapter] = WeakReference(panel)
-                    panel.installTabs(bar, clipboard, phrase)
-                    panel.installSearch(bar, ime, search)
+                    binding.phrase.adapter.get(popup)?.let { phraseAdapters[it] = WeakReference(panel) }
+                    panel.installHeader(bar, clipboard, phrase, ime, search)
                 }
             }
             result
@@ -116,16 +120,52 @@ internal fun XposedInterface.installMiuiClipboardFilters(
             if (item == null || index < 0) return@intercept null
             val result = if (index == position) chain.proceed() else chain.proceed(arrayOf(holder, index))
             panel.recordBinding(holder, item)
-            if (panel.showSource) binding.placeSourceBelowContent(holder, item) else binding.hideSource(holder)
+            if (panel.showSource) binding.placeSourceBelowContent(holder, item, panel.sourceContext) else binding.hideSource(holder)
             panel.palette?.let { binding.applyRowPalette(holder, it) }
+            if (phraseSources != null) {
+                binding.bindSavePhraseAction(holder, item) { text ->
+                    phraseSources.openFromClipboard(panel.sourceContext, text, binding.origin(item), panel::replacePhrases)
+                }
+            }
+            result
+        }
+
+        intercept(binding.phrase.itemCount) { chain ->
+            val panel = phraseAdapters[chain.thisObject]?.get()
+            if (panel?.isPhraseProjected == true) panel.phraseRows.size else chain.proceed()
+        }
+        intercept(binding.phrase.bindRow) { chain ->
+            val adapter = chain.thisObject ?: return@intercept chain.proceed()
+            val panel = phraseAdapters[adapter]?.get() ?: return@intercept chain.proceed()
+            val position = chain.getArg(1) as Int
+            val holder = chain.getArg(0)!!
+            val fullList = binding.phrase.source(adapter)
+            val item = if (panel.isPhraseProjected) panel.phraseRows.getOrNull(position) else fullList.getOrNull(position)
+            val index = if (panel.isPhraseProjected) clipboardIdentityIndex(fullList, item) else position
+            binding.phrase.recordBinding(panel.phraseBoundItems, holder, null)
+            if (item == null || index < 0) return@intercept null
+            val result = if (index == position) chain.proceed() else chain.proceed(arrayOf(holder, index))
+            binding.phrase.recordBinding(panel.phraseBoundItems, holder, item)
+            val origin = if (panel.showSource) panel.phraseOrigin(item) else null
+            binding.phrase.bindSource(holder, panel.sourceContext, origin, panel.showSource, panel.palette)
             result
         }
 
         intercept(binding.onItemClick) { chain ->
             val popup = chain.thisObject ?: return@intercept chain.proceed()
             val panel = popups[popup]?.get() ?: return@intercept chain.proceed()
-            if (!panel.isProjected) return@intercept chain.proceed()
             val view = chain.getArg(0) as View
+            if (panel.showingPhrases) {
+                if (!panel.isPhraseProjected || !view.isPhraseRowAction()) return@intercept chain.proceed()
+                val position = chain.getArg(1) as Int
+                val item = panel.phraseBoundItems[view] ?: return@intercept null
+                if (panel.phraseRows.getOrNull(position) !== item) return@intercept null
+                val index = clipboardIdentityIndex(binding.phrases.get(popup) as? List<*>, item)
+                val adapter = binding.phrase.adapter.get(popup) ?: return@intercept null
+                if (index < 0 || clipboardIdentityIndex(binding.phrase.source(adapter), item) < 0) return@intercept null
+                return@intercept chain.proceed(arrayOf(view, index))
+            }
+            if (!panel.isProjected) return@intercept chain.proceed()
             if (!view.isClipboardRowAction()) return@intercept chain.proceed()
             val visiblePosition = chain.getArg(1) as Int
             val item = panel.boundItems[view] ?: return@intercept null
@@ -152,33 +192,52 @@ internal fun XposedInterface.installMiuiClipboardFilters(
         // Only positions and RecyclerView notifications are projected.
         intercept(binding.notifyChanged) { chain ->
             adapters[chain.thisObject]?.get()?.refresh()
+            phraseAdapters[chain.thisObject]?.get()?.refreshPhrases()
             chain.proceed()
         }
         for (method in binding.incrementalNotifications) {
             intercept(method) { chain ->
                 val adapter = chain.thisObject
-                if (adapters[adapter]?.get()?.isProjected != true) return@intercept chain.proceed()
+                if (adapters[adapter]?.get()?.isProjected != true && phraseAdapters[adapter]?.get()?.isPhraseProjected != true) {
+                    return@intercept chain.proceed()
+                }
                 binding.notifyChanged.invoke(adapter)
                 null
             }
         }
         intercept(binding.updateEmptyView) { chain ->
-            val result = chain.proceed()
-            val popup = chain.thisObject
-            if (popup != null && chain.getArg(0) !== binding.phrases.get(popup)) {
-                popups[popup]?.get()?.let {
-                    it.ready = true
-                    it.refresh()
-                }
+            val popup = chain.thisObject ?: return@intercept chain.proceed()
+            val panel = popups[popup]?.get() ?: return@intercept chain.proceed()
+            val phrases = binding.phrases.get(popup)
+            if (chain.getArg(0) === phrases) {
+                val result = chain.proceed()
+                if (panel.showingPhrases) panel.refreshPhrases()
+                return@intercept result
             }
+            // A clipboard data update can arrive while the RecyclerView is showing the phrase adapter.
+            val result = if (phrases != null && panel.showingPhrases) {
+                chain.proceed(arrayOf(phrases))
+            } else {
+                chain.proceed()
+            }
+            panel.ready = true
+            if (panel.showingPhrases) panel.refreshPhrases() else panel.refresh()
             result
         }
         intercept(binding.titleClick) { chain ->
-            val result = chain.proceed()
-            popups[chain.thisObject]?.get()?.refresh()
+            val popup = chain.thisObject ?: return@intercept chain.proceed()
+            val panel = popups[popup]?.get() ?: return@intercept chain.proceed()
+            // Xiaomi updates the empty view before it marks the clipboard title selected.
+            panel.switchingToClipboard = chain.getArg(0) === binding.clipboardTitle.get(popup)
+            val result = try {
+                chain.proceed()
+            } finally {
+                panel.switchingToClipboard = false
+            }
+            panel.updateHeader()
             result
         }
-        moduleLog(preferences, Log.INFO, "Installed MIUI clipboard categories, sources and search")
+        moduleLog(preferences, Log.INFO, "Installed MIUI clipboard and phrase categories, sources and search")
     } catch (error: ReflectiveOperationException) {
         hooks.asReversed().forEach { it.unhook() }
         installedPopupClasses.remove(popupClass)
@@ -198,6 +257,7 @@ private class ClipboardPanelBinding(popup: Class<*>) {
     val clipboardTitle = popup.field("mClipboardText")
     val phraseTitle = popup.field("mPhraseText")
     val phrases = popup.field("mPhraseList")
+    val phrase = PhrasePanelBinding(popup)
     val service = popup.field("mInputMethodService")
     val clear = popup.field("clearAndAddButton")
     val currentList = popup.field("mCurrentImeClipboardList")
@@ -237,12 +297,37 @@ private class ClipboardPanelBinding(popup: Class<*>) {
     private val getType = model.method("getType")
     private val getContent = model.method("getContent")
     private val isAcrossDevices = model.method("isAcrossDevices")
+    private val firstText = Class.forName("$CLIPBOARD_PACKAGE.MiuiClipboardManager", false, popup.classLoader)
+        .method("getFirstTextInClipData", model)
 
     fun source(instance: Any): List<*> = getList.invoke(instance) as List<*>
     fun viewType(item: Any): Int = getType.invoke(item) as Int
     fun content(item: Any): String? = getContent.invoke(item) as? String
 
     fun origin(item: Any): MiuiClipboardSource? = if (isAcrossDevices.invoke(item) == true) null else clipboardAppSource(item)
+
+    fun bindSavePhraseAction(holder: Any, item: Any, onSave: (String) -> Unit) {
+        val row = itemLayout.get(holder) as View
+        val category = MiuiClipboardCategory.fromViewType(viewType(item))
+        if (category != MiuiClipboardCategory.Text && category != MiuiClipboardCategory.Link) {
+            row.setOnLongClickListener(null)
+            row.isLongClickable = false
+            return
+        }
+        row.setOnLongClickListener {
+            val text = (firstText.invoke(null, item) as? String)?.takeIf(String::isNotBlank)
+                ?: return@setOnLongClickListener false
+            PopupMenu(row.context, row).apply {
+                menu.add("另存为常用语")
+                setOnMenuItemClickListener {
+                    onSave(text)
+                    true
+                }
+                show()
+            }
+            true
+        }
+    }
 
     fun hideSource(holder: Any) {
         (sourceIcon.get(holder) as ImageView).apply {
@@ -260,7 +345,7 @@ private class ClipboardPanelBinding(popup: Class<*>) {
         (sourceText.get(holder) as TextView).setTextColor(palette.secondaryText)
     }
 
-    fun placeSourceBelowContent(holder: Any, item: Any) {
+    fun placeSourceBelowContent(holder: Any, item: Any, sourceContext: Context) {
         val top = topText.get(holder) as View
         val bottom = bottomText.get(holder) as View
         val strip = sourceStrip.get(holder) as View
@@ -284,6 +369,8 @@ private class ClipboardPanelBinding(popup: Class<*>) {
         val icon = sourceIcon.get(holder) as ImageView
         icon.tag = if (source == null) null else item
         icon.setImageDrawable(null)
+        icon.imageTintList = null
+        icon.clearColorFilter()
         icon.visibility = View.GONE
         val iconSize = body.dp(14)
         if (icon.layoutParams.width != iconSize || icon.layoutParams.height != iconSize) {
@@ -314,7 +401,7 @@ private class ClipboardPanelBinding(popup: Class<*>) {
         }
         setLabelInset(0)
         if (source != null) {
-            sourceIcons.get(icon.context, source.packageName) { bitmap ->
+            sourceIcons.get(sourceContext, source.packageName) { bitmap ->
                 if (bitmap != null && icon.tag === item) {
                     icon.setImageBitmap(bitmap)
                     icon.visibility = View.VISIBLE
@@ -329,29 +416,54 @@ private class ClipboardPanelBinding(popup: Class<*>) {
 private class FilteredClipboardPanel(
     popup: PopupWindow,
     adapter: Any,
+    val sourceContext: Context,
     private val binding: ClipboardPanelBinding,
     private val categories: List<MiuiClipboardCategory?>,
     val palette: MiuiClipboardMonetPalette?,
+    private val phraseSources: MiuiPhraseSources?,
     val showSource: Boolean,
     private val showSearch: Boolean,
 ) {
     private val popupRef = WeakReference(popup)
     private val adapterRef = WeakReference(adapter)
     val boundItems = WeakHashMap<View, Any>()
+    val phraseBoundItems = WeakHashMap<View, Any>()
     var rows: List<Any> = emptyList()
+        private set
+    var phraseRows: List<Any> = emptyList()
         private set
     var clickedItem: Any? = null
     var ready = false
+    var switchingToClipboard = false
+    val showingPhrases: Boolean
+        get() = headerPage != null && !switchingToClipboard &&
+            popupRef.get()?.let { !(binding.clipboardTitle.get(it) as TextView).isSelected } == true
     private var category: MiuiClipboardCategory? = null
+    private var phraseCategory: MiuiClipboardCategory? = null
     private var query: MiuiClipboardSearchQuery? = null
     private var searching = false
     private val names = IdentityHashMap<Any, Pair<String?, List<String>>>()
     private var overrideEmpty = false
-    val isProjected: Boolean get() = if (searching) query != null else category != null
+    private var phraseOverrideEmpty = false
+    private var headerPage: (() -> Unit)? = null
+    val isProjected: Boolean get() = if (searching && !showingPhrases) query != null else category != null
+    val isPhraseProjected: Boolean get() = if (searching && showingPhrases) query != null else phraseCategory != null
+
+    private fun phraseAdapter() = popupRef.get()?.let { binding.phrase.adapter.get(it) }
+
+    fun phraseOrigin(item: Any) = phraseSources?.origin(sourceContext, item)
+
+    fun replacePhrases(list: ArrayList<*>) {
+        val popup = popupRef.get()?.takeIf { it.isShowing } ?: return
+        val adapter = binding.phrase.adapter.get(popup) ?: return
+        binding.phrases.set(popup, list)
+        binding.phrase.setList.invoke(adapter, list)
+    }
 
     fun applyQuery(value: String) {
         query = value.takeIf(String::isNotBlank)?.let(::MiuiClipboardSearchQuery)?.takeUnless { it.isEmpty }
-        adapterRef.get()?.let(binding.notifyChanged::invoke)
+        val adapter = if (showingPhrases) phraseAdapter() else adapterRef.get()
+        adapter?.let(binding.notifyChanged::invoke)
     }
 
     fun recordBinding(holder: Any, item: Any?) {
@@ -364,7 +476,8 @@ private class FilteredClipboardPanel(
     fun refresh() {
         val adapter = adapterRef.get() ?: return
         val source = binding.source(adapter)
-        val search = query
+        val clipboardSearch = searching && !showingPhrases
+        val search = query.takeIf { clipboardSearch }
         rows = when {
             search != null -> source.toTypedArray().filterNotNull().filter { item ->
                 if (search.matchesSource(binding.origin(item))) {
@@ -376,41 +489,141 @@ private class FilteredClipboardPanel(
                     cached.any(search::matches)
                 }
             }
-            else -> projectClipboardRows(source, if (searching) null else category, binding::viewType)
+            else -> projectClipboardRows(source, if (clipboardSearch) null else category, binding::viewType)
         }
         val popup = popupRef.get() ?: return
         val clipboard = binding.clipboardTitle.get(popup) as TextView
         if (!clipboard.isSelected || !ready || (!isProjected && !overrideEmpty)) return
+        overrideEmpty = isProjected
+        showRows(popup, rows, search, category.takeUnless { clipboardSearch }, "剪贴板为空")
+    }
+
+    fun refreshPhrases() {
+        val adapter = phraseAdapter() ?: return
+        val phraseSearch = searching && showingPhrases
+        val search = query.takeIf { phraseSearch }
+        val filter = phraseCategory.takeUnless { phraseSearch }
+        phraseRows = projectPhraseRows(binding.phrase.source(adapter), filter, search, binding.phrase::words, binding.phrase::isLink, ::phraseOrigin)
+        val popup = popupRef.get() ?: return
+        if (showingPhrases && (isPhraseProjected || phraseOverrideEmpty)) {
+            phraseOverrideEmpty = isPhraseProjected
+            showRows(popup, phraseRows, search, filter, "暂无常用语")
+        }
+    }
+
+    private fun showRows(
+        popup: PopupWindow,
+        items: List<Any>,
+        search: MiuiClipboardSearchQuery?,
+        filter: MiuiClipboardCategory?,
+        emptyText: String,
+    ) {
         val recycler = binding.recycler.get(popup) as View
         val empty = binding.emptyView.get(popup) as TextView
-        recycler.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
-        empty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
-        overrideEmpty = isProjected
-        if (rows.isEmpty()) {
+        recycler.visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
+        empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+        if (items.isEmpty()) {
             empty.text = when {
                 search != null -> "没有匹配的条目"
-                !searching && category != null -> "暂无${category?.label}"
-                else -> "剪贴板为空"
+                filter != null -> "暂无${filter.label}"
+                else -> emptyText
             }
         }
     }
 
-    fun installSearch(bar: LinearLayout, ime: InputMethodService, controller: MiuiClipboardInlineSearch) {
+    fun updateHeader() {
+        headerPage?.invoke()
+        if (showingPhrases) refreshPhrases() else refresh()
+    }
+
+    fun installHeader(
+        bar: LinearLayout,
+        clipboard: TextView,
+        phrase: TextView,
+        ime: InputMethodService,
+        controller: MiuiClipboardInlineSearch,
+    ) {
         val popup = popupRef.get() ?: return
         val clear = binding.clear.get(popup) as ImageView
         val title = clear.parent as? ViewGroup ?: return
         if (bar.parent !== title) return
         val container = title.parent as? LinearLayout ?: return
-        val titleColor = (binding.clipboardTitle.get(popup) as TextView).currentTextColor
+        val titleColor = clipboard.currentTextColor
         palette?.let {
             container.backgroundTintList = ColorStateList.valueOf(it.panel)
             clear.imageTintList = ColorStateList.valueOf(it.secondaryText)
             (binding.emptyView.get(popup) as TextView).setTextColor(it.secondaryText)
         }
-        if (!showSearch) return
-        val margins = container.layoutParams as? FrameLayout.LayoutParams ?: return
+        bar.minimumWidth = 0
+        bar.layoutParams = bar.layoutParams.apply { width = 0 }
+        palette?.let { bar.backgroundTintList = ColorStateList.valueOf(it.control) }
+        val clipboardFilters = installTabs(bar, clipboard, phrase, categories, { category }) { filter ->
+            category = filter
+            names.clear()
+            adapterRef.get()?.let { adapter ->
+                binding.closeRows.invoke(adapter)
+                binding.notifyChanged.invoke(adapter)
+            }
+        }
+        val phraseTabs = categories.filter { it == null || it == MiuiClipboardCategory.Text || it == MiuiClipboardCategory.Link }
+        val phraseFilters = installTabs(bar, clipboard, phrase, phraseTabs, { phraseCategory }) { filter ->
+            phraseCategory = filter
+            phraseAdapter()?.let { adapter ->
+                binding.phrase.closeRows.invoke(adapter)
+                binding.notifyChanged.invoke(adapter)
+            }
+        }
+        clipboard.visibility = View.GONE
+        phrase.visibility = View.GONE
+
         val index = title.indexOfChild(clear)
         val clearParams = clear.layoutParams
+        val actionRow = LinearLayout(title.context).apply {
+            id = clear.id
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val iconSize = title.dp(36)
+        val switchPage = MiuiClipboardModeButton(title.context, palette?.accent ?: titleColor).apply {
+            setOnClickListener {
+                controller.finish(popup)
+                (popup as View.OnClickListener).onClick(if (clipboard.isSelected) phrase else clipboard)
+            }
+        }
+        val margins = container.layoutParams as? FrameLayout.LayoutParams
+        val search = if (showSearch && margins != null) ClipboardSearchButton(title.context, palette?.accent ?: titleColor) else null
+        title.removeView(clear)
+        clear.id = View.NO_ID
+        clear.setOnClickListener { (popup as View.OnClickListener).onClick(actionRow) }
+        actionRow.addView(switchPage, LinearLayout.LayoutParams(iconSize, iconSize))
+        if (search != null) actionRow.addView(search, LinearLayout.LayoutParams(iconSize, iconSize))
+        actionRow.addView(clear, LinearLayout.LayoutParams(clearParams.width, clearParams.height))
+        clearParams.width = ViewGroup.LayoutParams.WRAP_CONTENT
+        clearParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
+        title.addView(actionRow, index, clearParams)
+
+        if (search != null && margins != null) installSearch(bar, title, container, margins, ime, controller, search, titleColor)
+        headerPage = {
+            val isClipboard = clipboard.isSelected
+            clipboardFilters.visibility = if (isClipboard) View.VISIBLE else View.GONE
+            phraseFilters.visibility = if (isClipboard) View.GONE else View.VISIBLE
+            if (!searching) search?.contentDescription = if (isClipboard) "搜索剪贴板" else "搜索常用语"
+            switchPage.showPhrasesTarget(isClipboard)
+        }
+        updateHeader()
+    }
+
+    private fun installSearch(
+        bar: LinearLayout,
+        title: ViewGroup,
+        container: LinearLayout,
+        margins: FrameLayout.LayoutParams,
+        ime: InputMethodService,
+        controller: MiuiClipboardInlineSearch,
+        search: ClipboardSearchButton,
+        titleColor: Int,
+    ) {
+        val popup = popupRef.get() ?: return
         val barParams = bar.layoutParams
         val barIndex = title.indexOfChild(bar)
         val filterSlot = FrameLayout(title.context).apply {
@@ -444,21 +657,6 @@ private class FilteredClipboardPanel(
             doAfterTextChanged { if (searching) applyQuery(it?.toString()?.trim().orEmpty()) }
         }
         filterSlot.addView(input, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        val actionRow = LinearLayout(title.context).apply {
-            id = clear.id
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val iconSize = title.dp(36)
-        val search = ClipboardSearchButton(title.context, palette?.accent ?: titleColor)
-        title.removeView(clear)
-        clear.id = View.NO_ID
-        clear.setOnClickListener { (popup as View.OnClickListener).onClick(actionRow) }
-        actionRow.addView(search, LinearLayout.LayoutParams(iconSize, iconSize))
-        actionRow.addView(clear, LinearLayout.LayoutParams(clearParams.width, clearParams.height))
-        clearParams.width = ViewGroup.LayoutParams.WRAP_CONTENT
-        clearParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
-        title.addView(actionRow, index, clearParams)
         search.setOnClickListener {
             if (searching) {
                 controller.finish(popup)
@@ -471,12 +669,14 @@ private class FilteredClipboardPanel(
                 input.visibility = View.GONE
                 bar.visibility = View.VISIBLE
                 search.showClose(false)
+                search.contentDescription = if (showingPhrases) "搜索常用语" else "搜索剪贴板"
                 margins.bottomMargin = bottomMargin
                 container.layoutParams = margins
                 names.clear()
                 applyQuery("")
             }
             searching = true
+            input.hint = if (showingPhrases) "搜索常用语或应用" else "搜索文件名或应用"
             bar.visibility = View.GONE
             input.visibility = View.VISIBLE
             search.showClose(true)
@@ -489,11 +689,25 @@ private class FilteredClipboardPanel(
                 Toast.makeText(bar.context, "当前键盘窗口无法打开搜索框", Toast.LENGTH_SHORT).show()
             }
         }
-        refresh()
     }
 
-    fun installTabs(bar: LinearLayout, clipboard: TextView, phrase: TextView) {
-        palette?.let { bar.backgroundTintList = ColorStateList.valueOf(it.control) }
+    private fun installTabs(
+        bar: LinearLayout,
+        clipboard: TextView,
+        phrase: TextView,
+        categories: List<MiuiClipboardCategory?>,
+        selected: () -> MiuiClipboardCategory?,
+        onSelect: (MiuiClipboardCategory?) -> Unit,
+    ): View {
+        val selectedTypeface = clipboard.typeface
+        val idleTypeface = phrase.typeface
+        val tabsRow = LinearLayout(bar.context).apply { gravity = Gravity.CENTER_VERTICAL }
+        val filters = HorizontalScrollView(bar.context).apply {
+            isFillViewport = true
+            isHorizontalScrollBarEnabled = false
+            addView(tabsRow, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        bar.addView(filters, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val tabs = categories.map { filter ->
             TextView(bar.context).apply {
                 text = filter?.label ?: "全部"
@@ -507,34 +721,26 @@ private class FilteredClipboardPanel(
                 setPaddingRelative(span, clipboard.paddingTop, span, clipboard.paddingBottom)
                 background = palette?.tabBackground(dp(12).toFloat())
                     ?: clipboard.background?.constantState?.newDrawable(resources, context.theme)?.mutate()
-                layoutParams = LinearLayout.LayoutParams(0, clipboard.layoutParams.height, 1f)
-                bar.addView(this)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, clipboard.layoutParams.height, 1f)
+                tabsRow.addView(this)
             }
         }
         fun updateTabs() {
             tabs.forEachIndexed { index, tab ->
-                tab.isSelected = categories[index] == category
-                tab.typeface = if (tab.isSelected) clipboard.typeface else phrase.typeface
+                tab.isSelected = categories[index] == selected()
+                tab.typeface = if (tab.isSelected) selectedTypeface else idleTypeface
             }
         }
         tabs.forEachIndexed { index, tab ->
             tab.setOnClickListener {
                 val filter = categories[index]
-                if (filter == category) return@setOnClickListener
-                category = filter
-                query = null
-                names.clear()
+                if (filter == selected()) return@setOnClickListener
+                onSelect(filter)
                 updateTabs()
-                adapterRef.get()?.let { adapter ->
-                    binding.closeRows.invoke(adapter)
-                    binding.notifyChanged.invoke(adapter)
-                }
             }
         }
-        clipboard.visibility = View.GONE
-        phrase.visibility = View.GONE
         updateTabs()
-        refresh()
+        return filters
     }
 }
 

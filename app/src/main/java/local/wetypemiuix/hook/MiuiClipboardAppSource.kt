@@ -357,16 +357,27 @@ private fun ContentProvider.isDefaultImeCaller(imePackage: String): Boolean =
     } == imePackage
 
 internal fun Drawable.toSourceIcon(): ByteArray? {
+    val bitmap = toSourceBitmap()
+    try {
+        val output = ByteArrayOutputStream()
+        return if (bitmap.compress(Bitmap.CompressFormat.PNG, 100, output) && output.size() <= MAX_ICON_BYTES) output.toByteArray() else null
+    } finally {
+        bitmap.recycle()
+    }
+}
+
+internal fun Drawable.toSourceBitmap(): Bitmap {
     val bitmap = Bitmap.createBitmap(ICON_SIZE, ICON_SIZE, Bitmap.Config.ARGB_8888)
     val oldBounds = copyBounds()
     try {
         setBounds(0, 0, ICON_SIZE, ICON_SIZE)
         draw(Canvas(bitmap))
-        val output = ByteArrayOutputStream()
-        return if (bitmap.compress(Bitmap.CompressFormat.PNG, 100, output) && output.size() <= MAX_ICON_BYTES) output.toByteArray() else null
+        return bitmap
+    } catch (error: RuntimeException) {
+        bitmap.recycle()
+        throw error
     } finally {
         bounds = oldBounds
-        bitmap.recycle()
     }
 }
 
