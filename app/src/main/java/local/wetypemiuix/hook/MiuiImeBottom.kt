@@ -134,6 +134,9 @@ internal fun XposedInterface.installMiuiImeBottom(
             installClipboardAppSourceCapture(it)
             onClipboardLoader(targetLoader)
         }
+        findMiuiClass("com.miui.inputmethod.InputMethodClipboardPhrasePopupView", targetLoader)?.let {
+            installMiuiScreenshotHistory(it, preferences, targetImePackage)
+        }
         if (clipboardSearch != null) installMiuiClipboardFilters(targetLoader, preferences, clipboardSearch, monetAssets)
         findMiuiClass("$BOTTOM_MANAGER\$MiuiSwitchInputMethodListener", targetLoader)?.let(::installUnsupportedFilter)
         findMiuiClass(BOTTOM_MANAGER, targetLoader)?.let { owner ->

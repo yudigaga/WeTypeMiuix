@@ -41,7 +41,7 @@
     <string name="clipboard_history_section">历史记录</string>
     <string name="clipboard_show_system_attachments">显示系统剪贴板的图片和文件</string>
     <string name="clipboard_show_system_attachments_hint">在微信剪贴板中显示系统已保存的附件。</string>
-    <string name="system_clipboard_history_hint">系统剪贴板的本机历史保留最近 200 条，使用系统的图片和文件存储。</string>
+    <string name="system_clipboard_history_hint">系统剪贴板的本机历史保留最近 200 条。开启系统「截屏自动写入剪贴板」后，输入法收到的截屏会在可读时保存到历史。</string>
     <string name="wetype_clipboard_history_hint">微信输入法使用自己的文字历史，保留条数上限至少 200 条，沿用输入法的存储体积限制。</string>
     <string name="backup_section">备份与日志</string>
     <string name="backup_section_hint">备份和恢复模块设置，调整日志等级</string>
