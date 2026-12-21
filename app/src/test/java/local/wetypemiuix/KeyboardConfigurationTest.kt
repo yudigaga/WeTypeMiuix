@@ -32,19 +32,21 @@ class KeyboardConfigurationTest {
 
     @Test
     fun swipeBindingsRetainOnlyKnownKeysAndActions() {
-        val bindings = SwipeBindings.parse("q:1,2:11,0:8,!:6,a:0,b:13")
-        assertEquals(mapOf('q' to 1, '2' to 11), bindings)
-        assertEquals("2:11,q:1", SwipeBindings.encode(bindings))
+        val bindings = SwipeBindings.parse("q:1,2:11,0:8,!:6,a:0,b:17,qwerty_shift:13,t9_enter:14,t9_shift:13")
+        assertEquals(mapOf("q" to 1, "2" to 11, "qwerty_shift" to 13, "t9_enter" to 14), bindings)
+        assertEquals("2:11,q:1,qwerty_shift:13,t9_enter:14", SwipeBindings.encode(bindings))
     }
 
     @Test
     fun keyPreviewEditsStayInTheDraftUntilSettingsAreSaved() {
         val preferences = TestPreferences()
-        val stored = KeyboardSettings().withSwipeBinding('q', 7).withSwipeLabel(7, "复制选区")
+        val stored = KeyboardSettings().withSwipeBinding("q", 7).withSwipeLabel(7, "复制选区")
         assertTrue(stored.saveTo(preferences.value))
 
-        val draft = stored.withSwipeBinding('q', 0).withSwipeBinding('2', 8).withSwipeLabel(8, "粘贴")
-        assertEquals(mapOf('2' to 8), SwipeBindings.parse(draft.swipeBindings))
+        val draft = stored.withSwipeBinding("q", 0).withSwipeBinding("2", 8)
+            .withSwipeBinding("qwerty_delete", SwipeBindings.OPEN_MODULE_SETTINGS)
+            .withSwipeBinding("t9_delete", SwipeBindings.OPEN_WETYPE_SETTINGS).withSwipeLabel(8, "粘贴")
+        assertEquals(mapOf("2" to 8, "qwerty_delete" to 13, "t9_delete" to 14), SwipeBindings.parse(draft.swipeBindings))
         assertEquals("粘贴", SwipeBindings.labels(draft.swipeLabels)[8])
         assertEquals(stored, KeyboardSettings.readFrom(preferences.value))
 
@@ -57,10 +59,28 @@ class KeyboardConfigurationTest {
     fun aPreviewSelectionCanOnlyUseKeysFromItsActiveLayout() {
         assertEquals(SwipeBindings.QWERTY, SwipePreviewLayout.Qwerty.rows.joinToString(""))
         assertEquals(SwipeBindings.T9, SwipePreviewLayout.T9.rows.joinToString(""))
-        assertEquals('q', SwipePreviewLayout.Qwerty.resolveKey("q"))
+        assertEquals("q", SwipePreviewLayout.Qwerty.resolveKey("q"))
         assertNull(SwipePreviewLayout.T9.resolveKey("q"))
-        assertEquals('2', SwipePreviewLayout.T9.resolveKey("2"))
+        assertEquals("2", SwipePreviewLayout.T9.resolveKey("2"))
         assertNull(SwipePreviewLayout.Qwerty.resolveKey("2"))
+        assertEquals("qwerty_enter", SwipePreviewLayout.Qwerty.resolveKey("qwerty_enter"))
+        assertNull(SwipePreviewLayout.Qwerty.resolveKey("t9_enter"))
+        assertEquals("t9_enter", SwipePreviewLayout.T9.resolveKey("t9_enter"))
+        assertEquals(SwipeFunctionKey.bindingIds, SwipePreviewLayout.entries
+            .flatMap { it.gestureRows.flatten() }.map { it.id }.filter { "_" in it }.toSet())
+    }
+
+    @Test
+    fun stockFunctionKeysResolveToTheRightPreviewSlots() {
+        assertEquals("qwerty_chSwitch", swipeBindingKey("EnglishQwerty", "enSwitch"))
+        assertEquals("qwerty_chSwitch", swipeBindingKey("ChineseQwerty", "chSwitch"))
+        assertEquals("qwerty_dot", swipeBindingKey("EnglishQwerty", "at"))
+        assertEquals("qwerty_delete", swipeBindingKey("EnglishQwerty", "delete"))
+        assertEquals("t9_delete", swipeBindingKey("ChineseT9", "delete"))
+        assertEquals("t9_newline_clear", swipeBindingKey("ChineseT9", "newline_clear"))
+        assertEquals("1", swipeBindingKey("ChineseT9", "S1_key_1"))
+        assertNull(swipeBindingKey("ChineseT9", "S1_recycleview"))
+        assertNull(swipeBindingKey("CustomPhraseAndClipboard", "enter"))
     }
 
     @Test

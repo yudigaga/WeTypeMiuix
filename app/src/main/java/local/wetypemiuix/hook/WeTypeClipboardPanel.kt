@@ -1,5 +1,6 @@
 package local.wetypemiuix.hook
 
+import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.drawable.GradientDrawable
@@ -9,7 +10,9 @@ import android.os.Looper
 import android.text.InputFilter
 import android.text.InputType
 import android.text.TextUtils
+import android.text.format.Formatter
 import android.util.Log
+import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -56,6 +59,7 @@ internal fun XposedInterface.installWeTypeClipboardPanel(
         val icons = ClipboardSourceIcons()
         val worker = Executors.newSingleThreadExecutor()
         val main = Handler(Looper.getMainLooper())
+        val previews = WeTypeAttachmentThumbnails(main)
         fun intercept(method: java.lang.reflect.Method, callback: XposedInterface.Hooker) {
             hooks += hook(method).intercept(callback)
         }
@@ -68,7 +72,7 @@ internal fun XposedInterface.installWeTypeClipboardPanel(
             val parent = scroll.parent as? ViewGroup ?: return@intercept result
             val params = scroll.layoutParams
             val index = parent.indexOfChild(scroll)
-            val panel = WeTypeHistoryPanel(scroll, ime, preferences, binding, panels, search, origins, files, worker, main, icons, synthetic)
+            val panel = WeTypeHistoryPanel(page, scroll, ime, preferences, binding, panels, search, origins, files, worker, main, icons, previews, synthetic)
             panel.container.id = scroll.id
             parent.removeView(scroll)
             scroll.id = View.NO_ID
@@ -95,6 +99,11 @@ internal fun XposedInterface.installWeTypeClipboardPanel(
             val visible = panel.projected()
             panel.showEmpty(visible.isEmpty())
             chain.proceed(arrayOf(visible.map(WeTypeHistoryRow::record)))
+        }
+        intercept(binding.loadRows) { chain ->
+            val result = chain.proceed()
+            byPage[binding.loadedPage.get(chain.thisObject)]?.get()?.showAttachmentRows()
+            result
         }
         intercept(binding.fold) { chain ->
             val adapter = chain.thisObject!!
@@ -124,14 +133,14 @@ internal fun XposedInterface.installWeTypeClipboardPanel(
             val attachment = synthetic[record]
             val showSource = !preferences.getBoolean(Settings.KEY_WETYPE_CLIPBOARD_HIDE_SOURCE, false)
             (binding.moreButton.get(holder) as View).visibility = if (attachment == null) View.VISIBLE else View.INVISIBLE
-            if (!showSource && attachment?.thumbnail == null && footerByHolder[holder] == null) return@intercept result
+            if (!showSource && attachment == null && footerByHolder[holder] == null) return@intercept result
             val footer = footerByHolder[holder] ?: run {
                 val card = binding.card.get(holder) as? RelativeLayout ?: return@intercept result
-                val keys = binding.keys.get(holder) as View
-                if (keys.parent !== card) return@intercept result
-                val row = WeTypeSourceLine(card, icons)
+                val title = binding.titleRow.get(holder) as View
+                if (title.parent !== card) return@intercept result
+                val row = WeTypeSourceLine(card, icons, previews)
                 card.addView(row.view, RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    addRule(RelativeLayout.BELOW, keys.id)
+                    addRule(RelativeLayout.BELOW, title.id)
                     marginStart = card.dp(10)
                     marginEnd = card.dp(10)
                     bottomMargin = card.dp(3)
@@ -139,8 +148,16 @@ internal fun XposedInterface.installWeTypeClipboardPanel(
                 footerByHolder[holder] = row
                 row
             }
+            val keys = binding.keys.get(holder) as View
+            val title = binding.titleRow.get(holder) as View
+            val params = footer.view.layoutParams as RelativeLayout.LayoutParams
+            val anchor = if (keys.visibility == View.VISIBLE) keys.id else title.id
+            if (params.getRule(RelativeLayout.BELOW) != anchor) {
+                params.addRule(RelativeLayout.BELOW, anchor)
+                footer.view.layoutParams = params
+            }
             footer.bind(if (showSource) attachment?.source ?: origins.get(record) else null,
-                (binding.contentText.get(holder) as TextView).currentTextColor, attachment?.thumbnail, showSource)
+                (binding.contentText.get(holder) as TextView).currentTextColor, attachment, showSource)
             result
         }
         intercept(binding.longClick) { chain ->
@@ -174,11 +191,14 @@ private class WeTypeHistoryBinding(loader: ClassLoader) {
     val create = page.method("c0")
     val selectTab = page.method("e1", int, bool, bool)
     val exit = page.method("f0")
+    val showNativeEmpty = page.method("c1", bool)
     val scroll = page.method("getClipboardListContainerRv")
     val setList = list.method("setList", List::class.java)
     val refresh = list.method("t")
     val rebuildAdapter = adapter.method("y")
-    val loadRows = loader.loadClass("$HLD.keyboard.S15CustomPhraseAndClipboardKeyboard\$i\$a").method("invokeSuspend", Any::class.java)
+    private val loadRowsClass = loader.loadClass("$HLD.keyboard.S15CustomPhraseAndClipboardKeyboard\$i\$a")
+    val loadRows = loadRowsClass.method("invokeSuspend", Any::class.java)
+    val loadedPage = loadRowsClass.field("this\$0")
     val delete = list.method("j", int, model)
     val copy = list.method("m", model, int)
     val fold = adapter.method("q")
@@ -192,6 +212,7 @@ private class WeTypeHistoryBinding(loader: ClassLoader) {
     val contentText = holder.field("i")
     val moreButton = holder.field("j")
     val card = holder.field("e")
+    val titleRow = holder.field("f")
     val keys = holder.field("g")
     private val getContent = model.method("a")
     private val getTime = model.method("c")
@@ -221,6 +242,7 @@ private data class WeTypeHistoryRow(
 }
 
 private class WeTypeHistoryPanel(
+    page: Any,
     private val scroll: View,
     private val ime: InputMethodService,
     private val preferences: SharedPreferences,
@@ -232,8 +254,10 @@ private class WeTypeHistoryPanel(
     private val worker: java.util.concurrent.Executor,
     private val main: Handler,
     private val icons: ClipboardSourceIcons,
+    private val previews: WeTypeAttachmentThumbnails,
     private val synthetic: MutableMap<Any, WeTypeClipboardAttachment>,
 ) {
+    private val page = WeakReference(page)
     val container = LinearLayout(scroll.context).apply { orientation = LinearLayout.VERTICAL }
     private val toolbar = LinearLayout(scroll.context).apply { gravity = Gravity.CENTER_VERTICAL }
     private val empty = textView(container, "剪贴板暂无内容").apply {
@@ -329,8 +353,17 @@ private class WeTypeHistoryPanel(
 
     private fun refresh() {
         binding.setList.invoke(scroll, original)
-        if (projected().isNotEmpty() || original.isNotEmpty() || attachments.isNotEmpty()) scroll.visibility = View.VISIBLE
         binding.refresh.invoke(scroll)
+        showAttachmentRows()
+        if (attachments.isEmpty() && original.isNotEmpty()) scroll.visibility = View.VISIBLE
+    }
+
+    fun showAttachmentRows() {
+        if (!active || attachments.isEmpty()) return
+        page.get()?.let { binding.showNativeEmpty.invoke(it, false) }
+        val hasRows = projected().isNotEmpty()
+        scroll.visibility = if (hasRows) View.VISIBLE else View.GONE
+        showEmpty(!hasRows)
     }
 
     fun pasteAttachment(entry: WeTypeClipboardAttachment) {
@@ -381,9 +414,9 @@ private class WeTypeHistoryPanel(
                 }
                 val title = textView(line, item.title).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
                 line.addView(title)
-                val source = WeTypeSourceLine(line, icons)
+                val source = WeTypeSourceLine(line, icons, previews)
                 line.addView(source.view)
-                source.bind(item.source, title.currentTextColor, item.attachment?.thumbnail, showSource)
+                source.bind(item.source, title.currentTextColor, item.attachment, showSource)
                 return line
             }
         }
@@ -428,35 +461,92 @@ private class WeTypeHistoryPanel(
     }
 }
 
-private class WeTypeSourceLine(parent: ViewGroup, private val icons: ClipboardSourceIcons) {
+private class WeTypeSourceLine(
+    parent: ViewGroup,
+    private val icons: ClipboardSourceIcons,
+    private val previews: WeTypeAttachmentThumbnails,
+) {
     val view = LinearLayout(parent.context).apply { orientation = LinearLayout.VERTICAL }
     private val thumbnail = ImageView(parent.context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+    private val details = textView(view, "").apply { textSize = 12f; ellipsize = TextUtils.TruncateAt.END }
     private val image = ImageView(parent.context)
     private val text = textView(view, "").apply { textSize = 11f; alpha = 0.75f; ellipsize = TextUtils.TruncateAt.END }
     private val caption = LinearLayout(parent.context).apply { gravity = Gravity.CENTER_VERTICAL }
     private var binding = 0
 
     init {
-        view.addView(thumbnail, LinearLayout.LayoutParams(view.dp(86), view.dp(58)))
+        view.addView(thumbnail, LinearLayout.LayoutParams(view.dp(116), view.dp(68)))
+        view.addView(details, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         caption.addView(image, LinearLayout.LayoutParams(view.dp(14), view.dp(14)).apply { marginEnd = view.dp(2) })
         caption.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         view.addView(caption, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
 
-    fun bind(source: MiuiClipboardSource?, color: Int, preview: Bitmap?, showSource: Boolean) {
+    fun bind(source: MiuiClipboardSource?, color: Int, attachment: WeTypeClipboardAttachment?, showSource: Boolean) {
         val current = ++binding
-        text.text = source?.label ?: MiuiClipboardSource.UNKNOWN_LABEL
         text.setTextColor(color)
-        thumbnail.setImageBitmap(preview)
-        thumbnail.visibility = if (preview != null) View.VISIBLE else View.GONE
+        thumbnail.setImageDrawable(null)
+        thumbnail.visibility = View.GONE
+        details.visibility = if (attachment != null) View.VISIBLE else View.GONE
+        details.setTextColor(color)
+        val sourceLabel = attachment?.deviceName ?: source?.label
+        text.text = sourceLabel ?: MiuiClipboardSource.UNKNOWN_LABEL
+        if (attachment != null) {
+            details.text = attachment.details(view.context)
+            val preview = attachment.preview
+            if (preview.canLoadThumbnail) previews.get(view.context, preview) { bitmap ->
+                if (current == binding && bitmap != null) {
+                    thumbnail.setImageBitmap(bitmap)
+                    thumbnail.visibility = View.VISIBLE
+                }
+            }
+        }
         caption.visibility = if (showSource) View.VISIBLE else View.GONE
-        view.visibility = if (showSource || preview != null) View.VISIBLE else View.GONE
+        view.visibility = if (showSource || attachment != null) View.VISIBLE else View.GONE
         image.setImageDrawable(null)
         image.visibility = View.GONE
         if (showSource && source != null) icons.get(image.context, source.packageName) { bitmap ->
             if (current == binding && bitmap != null) {
                 image.setImageBitmap(bitmap)
                 image.visibility = View.VISIBLE
+            }
+        }
+    }
+}
+
+private fun WeTypeClipboardAttachment.details(context: Context): String {
+    if (names.size > 1) return "${names.size} 个附件"
+    val type = when {
+        category == MiuiClipboardCategory.Image -> "图片"
+        preview.mime.startsWith("video/") -> "视频"
+        preview.mime.startsWith("audio/") -> "音频"
+        else -> names.first().substringAfterLast('.', "").takeIf { it.length in 1..8 && it.all(Char::isLetterOrDigit) }
+            ?.uppercase() ?: "文件"
+    }
+    return if (preview.size > 0) "$type · ${Formatter.formatShortFileSize(context, preview.size)}" else type
+}
+
+private class WeTypeAttachmentThumbnails(private val main: Handler) {
+    private val worker = Executors.newSingleThreadExecutor()
+    private val cache = LruCache<WeTypeAttachmentPreview, Bitmap>(48)
+    private val loading = mutableMapOf<WeTypeAttachmentPreview, MutableList<(Bitmap?) -> Unit>>()
+
+    fun get(context: Context, preview: WeTypeAttachmentPreview, apply: (Bitmap?) -> Unit) {
+        cache.get(preview)?.let {
+            apply(it)
+            return
+        }
+        loading[preview]?.let {
+            it.add(apply)
+            return
+        }
+        loading[preview] = mutableListOf(apply)
+        val app = context.applicationContext
+        worker.execute {
+            val bitmap = loadAttachmentThumbnail(app, preview)
+            main.post {
+                if (bitmap != null) cache.put(preview, bitmap)
+                loading.remove(preview)?.forEach { it(bitmap) }
             }
         }
     }

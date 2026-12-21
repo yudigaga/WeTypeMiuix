@@ -135,7 +135,7 @@ internal data class KeyboardSettings private constructor(
         return copy(flags = if (enabled) flags + key else flags - key)
     }
 
-    fun withSwipeBinding(key: Char, action: Int): KeyboardSettings {
+    fun withSwipeBinding(key: String, action: Int): KeyboardSettings {
         val active = SwipeBindings.parse(swipeBindings).toMutableMap()
         if (action == 0) active.remove(key) else active[key] = action
         return copy(swipeBindings = SwipeBindings.encode(active))

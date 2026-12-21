@@ -5,11 +5,15 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.inputmethodservice.InputMethodService
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import android.util.Log
+import android.util.Size
 import android.view.inputmethod.InputConnection
+import java.io.IOException
+import java.lang.reflect.InvocationTargetException
 import local.wetypemiuix.MiuiClipboardCategory
 import local.wetypemiuix.MiuiClipboardSource
 import org.json.JSONArray
@@ -24,8 +28,18 @@ internal data class WeTypeClipboardAttachment(
     val source: MiuiClipboardSource?,
     val timestamp: Long,
     val deviceName: String?,
-    val thumbnail: Bitmap?,
+    val preview: WeTypeAttachmentPreview,
 )
+
+internal data class WeTypeAttachmentPreview(
+    val mime: String,
+    val size: Long,
+    val uri: Uri?,
+    val embedded: String?,
+) {
+    val canLoadThumbnail: Boolean
+        get() = embedded != null || (uri != null && (mime.startsWith("image/") || mime.startsWith("video/") || mime == "application/pdf"))
+}
 
 internal class WeTypeClipboardFiles(loader: ClassLoader) {
     private val native by lazy {
@@ -56,7 +70,7 @@ internal class WeTypeClipboardFiles(loader: ClassLoader) {
                 val content = api.items(model) ?: continue
                 val names = mutableListOf<String>()
                 val uris = mutableListOf<String>()
-                var thumbnail: Bitmap? = null
+                var preview: WeTypeAttachmentPreview? = null
                 for (index in 0 until content.length()) {
                     val item = content.objectAt(index) ?: continue
                     val name = item.optString("uriFileName").trim()
@@ -66,9 +80,10 @@ internal class WeTypeClipboardFiles(loader: ClassLoader) {
                     if (synced && Uri.parse(uri).scheme != "content") continue
                     names.add(name)
                     uris.add(uri)
-                    if (thumbnail == null && category == MiuiClipboardCategory.Image) thumbnail = readThumbnail(item.optString("thumbImage"))
+                    val candidate = readAttachmentPreview(item, synced)
+                    if (preview == null || !preview.canLoadThumbnail && candidate.canLoadThumbnail) preview = candidate
                 }
-                if (names.isEmpty()) continue
+                if (names.isEmpty() || preview == null) continue
                 val timestamp = api.time.invoke(model) as Long
                 val deviceName = if (synced) (api.deviceName.invoke(model) as? String)?.trim()?.takeIf(String::isNotEmpty)
                     ?: "关联设备" else null
@@ -81,7 +96,7 @@ internal class WeTypeClipboardFiles(loader: ClassLoader) {
                     source = if (synced) null else clipboardAppSource(model),
                     timestamp = timestamp,
                     deviceName = deviceName,
-                    thumbnail = thumbnail,
+                    preview = preview,
                 ))
             }
             attachments.values.sortedByDescending(WeTypeClipboardAttachment::timestamp)
@@ -126,7 +141,11 @@ internal class WeTypeClipboardFiles(loader: ClassLoader) {
             buildList {
                 while (cursor.moveToNext()) {
                     val record = cursor.getString(column)?.let(::parseObject) ?: continue
-                    api.fromJson.invoke(null, record)?.let(::add)
+                    try {
+                        api.fromJson.invoke(null, record)?.let(::add)
+                    } catch (_: InvocationTargetException) {
+                        continue
+                    }
                 }
             }
         }.orEmpty()
@@ -191,21 +210,60 @@ internal class WeTypeClipboardFiles(loader: ClassLoader) {
             is String -> parseObject(item)
             else -> null
         }
+    }
+}
 
-        fun readThumbnail(encoded: String): Bitmap? {
-            if (encoded.isEmpty() || encoded.length > 262_144) return null
-            return try {
-                val bytes = Base64.decode(encoded, Base64.DEFAULT)
-                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-                val longest = maxOf(options.outWidth, options.outHeight)
-                if (longest <= 0 || longest > 8192) return null
-                options.inJustDecodeBounds = false
-                options.inSampleSize = Integer.highestOneBit(maxOf(1, longest / 64))
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-            } catch (_: IllegalArgumentException) {
-                null
-            }
+internal fun readAttachmentPreview(item: JSONObject, synced: Boolean): WeTypeAttachmentPreview {
+    val rawUri = item.optString("canReadFileUri").ifBlank { if (synced) item.optString("fileUri") else "" }
+    val uri = Uri.parse(rawUri).takeIf { it.scheme == "content" && !it.authority.isNullOrBlank() }
+    return WeTypeAttachmentPreview(
+        mime = item.optString("uriType").trim().lowercase(),
+        size = item.optLong("dataSize", -1),
+        uri = uri,
+        embedded = item.optString("thumbImage").takeIf { it.isNotEmpty() && it.length <= 262_144 },
+    )
+}
+
+internal fun loadAttachmentThumbnail(context: Context, preview: WeTypeAttachmentPreview): Bitmap? {
+    preview.embedded?.let { encoded ->
+        try {
+            val bytes = Base64.decode(encoded, Base64.DEFAULT)
+            sampleImage { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, it) }?.let { return it }
+        } catch (_: IllegalArgumentException) {
+            // Some stored thumbnails have invalid data, but the original clip can still be read.
         }
     }
+    val uri = preview.uri ?: return null
+    val resolver = context.contentResolver
+    if (Build.VERSION.SDK_INT >= 29) {
+        try {
+            return resolver.loadThumbnail(uri, Size(256, 256), null)
+        } catch (_: IOException) {
+        } catch (_: SecurityException) {
+        } catch (_: IllegalArgumentException) {
+        } catch (_: IllegalStateException) {
+        }
+    }
+    if (!preview.mime.startsWith("image/")) return null
+    return try {
+        sampleImage { options -> resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) } }
+    } catch (_: IOException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    } catch (_: IllegalStateException) {
+        null
+    }
+}
+
+private fun sampleImage(decode: (BitmapFactory.Options) -> Bitmap?): Bitmap? {
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    decode(options)
+    val longest = maxOf(options.outWidth, options.outHeight)
+    if (options.outWidth <= 0 || options.outHeight <= 0 || longest > 32_768) return null
+    options.inJustDecodeBounds = false
+    options.inSampleSize = Integer.highestOneBit(maxOf(1, longest / 256))
+    return decode(options)
 }

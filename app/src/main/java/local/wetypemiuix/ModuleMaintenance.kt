@@ -31,29 +31,45 @@ internal object ModuleMaintenance {
         // Force-stopping the selected IME can make Android select a different default keyboard.
         val command = $$"""
             [ "$(/system/bin/id -u)" = 0 ] || exit 40
-            processes="$(/system/bin/toybox ps -A -w -o UID=,PID=,NAME= 2>/dev/null)" || exit 42
+            processes="$(/system/bin/toybox ps -A -w -o UID,PID,NAME 2>/dev/null)" || exit 42
             stopped=0
             failed=0
-            while read -r uid pid name; do
-                [ "$uid" = "$${targetUid}" ] || continue
-                case "$name" in
-                    '$${target.packageName}'|'$${target.packageName}':?*) ;;
-                    *) continue ;;
-                esac
-                case "$pid" in
-                    ''|*[!0-9]*|0|1) continue ;;
-                esac
-                current="$(/system/bin/toybox ps -w -p "$pid" -o UID=,NAME= 2>/dev/null)" || exit 42
-                read -r current_uid current_name <<CURRENT
+            {
+                # Toybox prints a header even when its column titles are empty.
+                read -r uid_column pid_column name_column || exit 42
+                [ "$uid_column $pid_column $name_column" = "UID PID NAME" ] || exit 42
+                while read -r uid pid name; do
+                    [ "$uid" = "$${targetUid}" ] || continue
+                    case "$name" in
+                        '$${target.packageName}'|'$${target.packageName}':?*) ;;
+                        *) continue ;;
+                    esac
+                    case "$pid" in
+                        ''|*[!0-9]*|0|1) continue ;;
+                    esac
+                    if ! current="$(/system/bin/toybox ps -w -p "$pid" -o UID,PID,NAME 2>/dev/null)"; then
+                        [ ! -d "/proc/$pid" ] || failed=1
+                        continue
+                    fi
+                    if ! {
+                        read -r uid_column pid_column name_column &&
+                        [ "$uid_column $pid_column $name_column" = "UID PID NAME" ] &&
+                        read -r current_uid current_pid current_name
+                    } <<CURRENT
             $current
             CURRENT
-                [ "$current_uid" = "$uid" ] && [ "$current_name" = "$name" ] || continue
-                if /system/bin/kill -KILL "$pid" 2>/dev/null; then
-                    stopped=1
-                else
-                    failed=1
-                fi
-            done <<PROCESSES
+                    then
+                        [ ! -d "/proc/$pid" ] || failed=1
+                        continue
+                    fi
+                    [ "$current_uid" = "$uid" ] && [ "$current_pid" = "$pid" ] && [ "$current_name" = "$name" ] || continue
+                    if /system/bin/kill -KILL "$pid" 2>/dev/null; then
+                        stopped=1
+                    else
+                        [ ! -d "/proc/$pid" ] || failed=1
+                    fi
+                done
+            } <<PROCESSES
             $processes
             PROCESSES
             [ "$failed" = 0 ] || exit 42

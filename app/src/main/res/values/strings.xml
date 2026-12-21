@@ -202,6 +202,10 @@
         <item>空格</item>
         <item>收起键盘</item>
         <item>输入法选择</item>
+        <item>打开模块设置</item>
+        <item>打开微信输入法设置</item>
+        <item>打开微信输入法剪贴板</item>
+        <item>打开微信输入法常用语</item>
     </string-array>
     <string-array name="log_levels">
         <item>关闭</item>

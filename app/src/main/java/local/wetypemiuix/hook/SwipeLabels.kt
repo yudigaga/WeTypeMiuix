@@ -11,6 +11,7 @@ import android.view.View
 import io.github.libxposed.api.XposedInterface
 import local.wetypemiuix.Settings
 import local.wetypemiuix.SwipeBindings
+import local.wetypemiuix.swipeBindingKey
 
 internal fun XposedInterface.installSwipeLabels(loader: ClassLoader, preferences: SharedPreferences) {
     val keyboard = Class.forName("com.tencent.wetype.plugin.hld.keyboard.selfdraw.o", false, loader)
@@ -23,7 +24,7 @@ internal fun XposedInterface.installSwipeLabels(loader: ClassLoader, preferences
     val labels = SwipeLabelPainter()
 
     var cachedBindings: String? = null
-    var actions = emptyMap<Char, Int>()
+    var actions = emptyMap<String, Int>()
     var cachedLabels: String? = null
     var customLabels = emptyMap<Int, String>()
 
@@ -39,12 +40,7 @@ internal fun XposedInterface.installSwipeLabels(loader: ClassLoader, preferences
         if (actions.isEmpty()) return@intercept result
 
         val view = chain.thisObject as View
-        val prefix = when ((keyboardType.invoke(view) as Enum<*>).name) {
-            "ChineseT9" -> "S1_key_"
-            "ChineseQwerty" -> "S2_key_"
-            "EnglishQwerty" -> "S3_key_"
-            else -> return@intercept result
-        }
+        val type = (keyboardType.invoke(view) as Enum<*>).name
         val storedLabels = preferences.getString(Settings.KEY_SWIPE_LABELS, "").orEmpty()
         if (storedLabels != cachedLabels) {
             cachedLabels = storedLabels
@@ -58,9 +54,8 @@ internal fun XposedInterface.installSwipeLabels(loader: ClassLoader, preferences
             Configuration.UI_MODE_NIGHT_YES
         labels.configure(night, metrics.density, preferredSize)
         for (item in visibleKeys.invoke(view) as List<*>) {
-            val id = layoutId.get(item) as String
-            if (!id.startsWith(prefix) || id.length != prefix.length + 1) continue
-            val action = actions[id.last()] ?: continue
+            val key = swipeBindingKey(type, layoutId.get(item) as? String) ?: continue
+            val action = actions[key] ?: continue
             val label = customLabels[action] ?: SwipeBindings.defaultLabels.getOrNull(action).orEmpty()
             if (label.isNotEmpty()) labels.draw(canvas, label, layoutBounds.get(item) as Rect)
         }

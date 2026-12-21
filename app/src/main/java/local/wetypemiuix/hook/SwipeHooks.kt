@@ -13,11 +13,13 @@ import java.lang.ref.WeakReference
 import kotlin.math.abs
 import local.wetypemiuix.Settings
 import local.wetypemiuix.SwipeBindings
+import local.wetypemiuix.swipeBindingKey
 
 internal fun installSwipeHooks(
     module: XposedModule,
     loader: ClassLoader,
     prefs: SharedPreferences,
+    panels: NativePanels,
     currentService: () -> InputMethodService?,
 ) {
     val keyboard = Class.forName("com.tencent.wetype.plugin.hld.keyboard.selfdraw.o", false, loader)
@@ -28,7 +30,7 @@ internal fun installSwipeHooks(
     val id = actionButton.returnType.getDeclaredMethod("K")
     var gesture: SwipeGesture? = null
     var lastSetting = ""
-    var bindings = emptyMap<Char, Int>()
+    var bindings = emptyMap<String, Int>()
 
     module.hook(touch).setPriority(XposedInterface.PRIORITY_DEFAULT + 10).intercept { chain ->
         val view = chain.thisObject as View
@@ -45,7 +47,7 @@ internal fun installSwipeHooks(
                 val type = (keyType.invoke(view) as Enum<*>).name
                 val button = actionButton.invoke(view)
                 val buttonId = button?.let { id.invoke(it) as? String }
-                val key = swipeKey(type, buttonId)
+                val key = swipeBindingKey(type, buttonId)
                 val action = key?.let(bindings::get)
                 if (action != null) gesture = SwipeGesture(view, event, action)
             }
@@ -71,7 +73,7 @@ internal fun installSwipeHooks(
         val service = currentService()
 
         if (active.claimed) {
-            if (released && swipe && service != null) performSwipeAction(service, active.action)
+            if (released && swipe && service != null) performSwipeAction(service, panels, active.action)
             return@intercept true
         }
         if (service == null || longPress.invoke(view) == true || dx >= active.threshold && dx >= dy ||
@@ -91,7 +93,7 @@ internal fun installSwipeHooks(
                 cancelled.recycle()
             }
             active.claimed = true
-            if (released) performSwipeAction(service, active.action)
+            if (released) performSwipeAction(service, panels, active.action)
             return@intercept true
         }
 
@@ -114,18 +116,7 @@ private class SwipeGesture(view: View, event: MotionEvent, val action: Int) {
     var claimed = false
 }
 
-private fun swipeKey(type: String, buttonId: String?): Char? {
-    val prefix = when (type) {
-        "ChineseT9" -> "S1_key_"
-        "ChineseQwerty" -> "S2_key_"
-        "EnglishQwerty" -> "S3_key_"
-        else -> return null
-    }
-    if (buttonId == null || !buttonId.startsWith(prefix)) return null
-    return buttonId.substring(prefix.length).singleOrNull()
-}
-
-private fun performSwipeAction(service: InputMethodService, action: Int) {
+private fun performSwipeAction(service: InputMethodService, panels: NativePanels, action: Int) {
     when (action) {
         1 -> service.sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
         2 -> service.sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
@@ -139,5 +130,9 @@ private fun performSwipeAction(service: InputMethodService, action: Int) {
         10 -> service.sendKeyChar(' ')
         11 -> service.requestHideSelf(0)
         12 -> service.getSystemService(InputMethodManager::class.java)?.showInputMethodPicker()
+        SwipeBindings.OPEN_MODULE_SETTINGS -> openModuleSettings(service)
+        SwipeBindings.OPEN_WETYPE_SETTINGS -> openWeTypeSettings(service)
+        SwipeBindings.OPEN_CLIPBOARD -> panels.openClipboard(service)
+        SwipeBindings.OPEN_PHRASES -> panels.openPhrases(service)
     }
 }

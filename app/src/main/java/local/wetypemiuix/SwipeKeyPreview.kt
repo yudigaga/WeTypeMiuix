@@ -5,9 +5,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -37,48 +40,99 @@ internal enum class SwipePreviewLayout(val rows: List<String>) {
     Qwerty(listOf(SwipeBindings.QWERTY.take(10), SwipeBindings.QWERTY.substring(10, 19), SwipeBindings.QWERTY.drop(19))),
     T9(SwipeBindings.T9.chunked(3));
 
-    fun resolveKey(savedKey: String?): Char? = savedKey?.singleOrNull()?.takeIf { key -> rows.any { key in it } }
+    val gestureRows: List<List<SwipePreviewKey>>
+        get() {
+            val characters = rows.map { row ->
+                row.map { key ->
+                    val glyph = key.uppercaseChar().toString()
+                    val legend = secondaryLegend(key)
+                    SwipePreviewKey(key.toString(), glyph, legend?.let { "$key $it" } ?: glyph, legend)
+                }
+            }
+            if (this == T9) {
+                return listOf(
+                    characters[0] + function(SwipeFunctionKey.Delete, 0.85f),
+                    characters[1] + function(SwipeFunctionKey.NewLine, 0.85f),
+                    characters[2] + function(SwipeFunctionKey.Emoji, 0.85f),
+                    listOf(function(SwipeFunctionKey.Symbol), function(SwipeFunctionKey.Number), function(SwipeFunctionKey.Space, 1.8f),
+                        function(SwipeFunctionKey.Language), function(SwipeFunctionKey.Enter)),
+                )
+            }
+            return listOf(
+                characters[0], characters[1],
+                listOf(function(SwipeFunctionKey.Shift, 1.5f)) + characters[2] + function(SwipeFunctionKey.Delete, 1.5f),
+                listOf(function(SwipeFunctionKey.Number, 1.3f), function(SwipeFunctionKey.Emoji), function(SwipeFunctionKey.Punctuation),
+                    function(SwipeFunctionKey.Space, 3.8f), function(SwipeFunctionKey.Language, 1.2f), function(SwipeFunctionKey.Enter, 1.7f)),
+            )
+        }
+
+    fun resolveKey(savedKey: String?): String? = savedKey?.takeIf { id -> gestureRows.any { row -> row.any { it.id == id } } }
 
     fun secondaryLegend(key: Char): String? = if (this == T9) t9Legends[key.digitToInt() - 1] else null
 
-    fun keyName(key: Char): String = secondaryLegend(key)?.let { "$key $it" } ?: key.uppercaseChar().toString()
+    fun keyName(key: String): String = gestureRows.flatten().first { it.id == key }.name
+
+    private fun function(key: SwipeFunctionKey, width: Float = 1f) =
+        SwipePreviewKey(key.bindingId(this == T9), key.glyph, key.label, weight = width)
 
     companion object {
         private val t9Legends = listOf("@#", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ")
     }
 }
 
+internal data class SwipePreviewKey(val id: String, val glyph: String, val name: String, val legend: String? = null, val weight: Float = 1f)
+
 @Composable
 internal fun SwipeKeyPreview(
     layout: SwipePreviewLayout,
-    selectedKey: Char?,
-    bindings: Map<Char, Int>,
+    selectedKey: String?,
+    bindings: Map<String, Int>,
     customLabels: Map<Int, String>,
     actionNames: Array<String>,
-    onKeySelect: (Char) -> Unit,
+    onKeySelect: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val columns = layout.rows.maxOf(String::length)
-    Column(modifier = modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (keys in layout.rows) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                val sideWeight = (columns - keys.length) / 2f
-                if (sideWeight > 0f) Spacer(Modifier.weight(sideWeight))
+    val rows = layout.gestureRows
+    val gap = Arrangement.spacedBy(4.dp)
+    val keyRow: @Composable (List<SwipePreviewKey>, Float) -> Unit = { keys, inset ->
+            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = gap) {
+                if (inset > 0f) Spacer(Modifier.weight(inset))
                 for (key in keys) {
-                    val action = bindings[key]
+                    val action = bindings[key.id]
                     val actionName = action?.let(actionNames::getOrNull)
                     val caption = action?.let { customLabels[it] ?: SwipeBindings.defaultLabels[it] }
-                    val keyName = layout.keyName(key)
-                    val description = if (actionName != null) stringResource(R.string.swipe_key_bound, keyName, actionName)
-                        else stringResource(R.string.swipe_key_unbound, keyName)
+                    val description = if (actionName != null) stringResource(R.string.swipe_key_bound, key.name, actionName)
+                        else stringResource(R.string.swipe_key_unbound, key.name)
                     SwipeKeyCap(
-                        glyph = key.uppercaseChar().toString(), legend = layout.secondaryLegend(key), caption = caption,
-                        description = description, selected = key == selectedKey, onClick = { onKeySelect(key) },
-                        modifier = Modifier.weight(1f),
+                        glyph = key.glyph, legend = key.legend, caption = caption,
+                        description = description, selected = key.id == selectedKey, onClick = { onKeySelect(key.id) },
+                        modifier = Modifier.weight(key.weight).fillMaxHeight(),
                     )
                 }
-                if (sideWeight > 0f) Spacer(Modifier.weight(sideWeight))
+                if (inset > 0f) Spacer(Modifier.weight(inset))
             }
+    }
+    Column(modifier = modifier.fillMaxWidth().selectableGroup(), verticalArrangement = gap) {
+        if (layout == SwipePreviewLayout.T9) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = gap) {
+                val colors = MiuixTheme.colorScheme
+                Column(
+                    modifier = Modifier.weight(0.85f).fillMaxHeight()
+                        .background(colors.surfaceContainerHighest, RoundedCornerShape(8.dp)),
+                    verticalArrangement = Arrangement.SpaceEvenly,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    for (symbol in listOf("，", "。", "？", "！")) {
+                        Text(symbol, color = colors.onSurfaceVariantSummary, fontSize = 16.sp)
+                    }
+                }
+                Column(Modifier.weight(3.85f), verticalArrangement = gap) {
+                    rows.take(3).forEach { keyRow(it, 0f) }
+                }
+            }
+            keyRow(rows.last(), 0f)
+        } else {
+            rows.forEachIndexed { index, keys -> keyRow(keys, if (index == 1) 0.5f else 0f) }
         }
     }
 }
@@ -124,7 +178,8 @@ private fun SwipeKeyCap(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Text(glyph, fontSize = 16.sp, color = foreground, modifier = Modifier.clearAndSetSemantics {})
+        Text(glyph, fontSize = 16.sp, color = foreground, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.clearAndSetSemantics {})
         if (legend != null) {
             Text(legend, fontSize = 11.sp, color = foreground, modifier = Modifier.clearAndSetSemantics {})
         }

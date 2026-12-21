@@ -189,7 +189,7 @@ internal fun SwipePanel(settings: KeyboardSettings, update: (KeyboardSettings) -
             style = MiuixTheme.textStyles.body2, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
         )
         SwipeKeyPreview(layout, selectedKey, bindings, customLabels, actionNames, onKeySelect = { key ->
-            savedKey = key.toString()
+            savedKey = key
             editorOpen = true
         }, modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 16.dp))
         SettingDivider()
