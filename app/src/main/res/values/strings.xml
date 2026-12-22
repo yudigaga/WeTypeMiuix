@@ -24,7 +24,7 @@
     <string name="module_repository">模块仓库</string>
     <string name="module_repository_slug" translatable="false">yudigaga/WeTypeMiuix</string>
     <string name="module_repository_open_failed">打开仓库失败，请检查是否安装了浏览器</string>
-    <string name="gesture_section_hint">为 26 键和九宫格设置下滑动作</string>
+    <string name="gesture_section_hint">为 26 键、九宫格和双拼设置下滑动作</string>
     <string name="feedback_section_hint">设置按键音、振动和自定义波形</string>
     <string name="bottom_bar_section_hint">选择键盘上方的快捷按钮与外观</string>
     <string name="system_clipboard_settings">系统剪贴板</string>
@@ -109,6 +109,7 @@
     <string name="waveform_format">按“毫秒:强度”输入，逗号分隔。强度 0 表示停顿。</string>
     <string name="waveform_error">请输入 1–8 段波形。每段 1–200 毫秒，强度 0–255，总时长不超过 500 毫秒。</string>
     <string name="swipe_keyboard">键盘布局</string>
+    <string name="swipe_double_pin_scheme">双拼方案</string>
     <string name="swipe_select_hint">点按键帽设置下滑动作</string>
     <string name="swipe_edit_key">键位 %1$s</string>
     <string name="swipe_key_unbound">%1$s，未绑定</string>
@@ -187,6 +188,8 @@
     <string-array name="swipe_layouts">
         <item>26 键</item>
         <item>九宫格</item>
+        <item>双拼全键盘</item>
+        <item>双拼九键</item>
     </string-array>
     <string-array name="swipe_actions">
         <item>跟随原版</item>

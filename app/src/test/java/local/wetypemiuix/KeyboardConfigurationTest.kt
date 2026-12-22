@@ -66,8 +66,8 @@ class KeyboardConfigurationTest {
         assertEquals("qwerty_enter", SwipePreviewLayout.Qwerty.resolveKey("qwerty_enter"))
         assertNull(SwipePreviewLayout.Qwerty.resolveKey("t9_enter"))
         assertEquals("t9_enter", SwipePreviewLayout.T9.resolveKey("t9_enter"))
-        assertEquals(SwipeFunctionKey.bindingIds, SwipePreviewLayout.entries
-            .flatMap { it.gestureRows.flatten() }.map { it.id }.filter { "_" in it }.toSet())
+        assertEquals(SwipeFunctionKey.bindingIds, SwipePreviewLayout.entries.filterNot { it.isDoublePin }
+            .flatMap { it.gestureRows().flatten() }.map { it.id }.filter { "_" in it }.toSet())
     }
 
     @Test
@@ -81,6 +81,49 @@ class KeyboardConfigurationTest {
         assertEquals("1", swipeBindingKey("ChineseT9", "S1_key_1"))
         assertNull(swipeBindingKey("ChineseT9", "S1_recycleview"))
         assertNull(swipeBindingKey("CustomPhraseAndClipboard", "enter"))
+    }
+
+    @Test
+    fun doublePinSchemesAndGeometriesResolveIndependentKeys() {
+        assertEquals(listOf(1, 2, 3, 5, 4, 6, 7), SwipeDoublePinScheme.entries.map { it.hostId })
+        val xiaohe = SwipeDoublePinScheme.Xiaohe
+        val nature = SwipeDoublePinScheme.Natural
+        assertEquals("dp26_3_q", swipeBindingKey("DoublePinQwerty", "S2_key_q", xiaohe))
+        assertEquals("dp26_5_q", swipeBindingKey("DoublePinQwerty", "S2_key_q", nature))
+        assertEquals("dp9_3_1", swipeBindingKey("DoublePinT9", "S1_key_1", xiaohe))
+        assertEquals("dp9_3_delete", swipeBindingKey("DoublePinT9", "delete", xiaohe))
+        assertEquals("dp26_3_shift", swipeBindingKey("DoublePinQwerty", "shift", xiaohe))
+        assertEquals("q", swipeBindingKey("ChineseQwerty", "S2_key_q", xiaohe))
+        assertNull(swipeBindingKey("DoublePinT9", "S1_key_1"))
+        assertNull(swipeBindingKey("DoublePinT9", "shift", nature))
+        assertNull(swipeBindingKey("DoublePinQwerty", "blank", nature))
+        assertNull(SwipePreviewLayout.DoublePinQwerty.resolveKey("dp26_3_q", nature))
+        assertEquals("dp26_3_q", SwipePreviewLayout.DoublePinQwerty.resolveKey("dp26_3_q", xiaohe))
+    }
+
+    @Test
+    fun fullDoublePinConfigurationSurvivesSettingsAndBackupRoundTrips() {
+        val bindings = SwipeDoublePinScheme.entries.flatMap { scheme ->
+            SwipePreviewLayout.entries.filter { it.isDoublePin }.flatMap { layout ->
+                val type = if (layout.isT9) "DoublePinT9" else "DoublePinQwerty"
+                val prefix = if (layout.isT9) "S1_key_" else "S2_key_"
+                layout.gestureRows(scheme).flatten().map { key ->
+                    val slot = key.id.substringAfter('_').substringAfter('_')
+                    val hostId = if (slot.length == 1) prefix + slot else slot
+                    assertEquals(key.id, swipeBindingKey(type, hostId, scheme))
+                    key.id to SwipeBindings.OPEN_MODULE_SETTINGS
+                }
+            }
+        }.toMap() + ("q" to SwipeBindings.OPEN_WETYPE_SETTINGS)
+        val encoded = SwipeBindings.encode(bindings)
+        assertTrue(encoded.length > 1024)
+        assertEquals(bindings, SwipeBindings.parse(encoded))
+        val settings = KeyboardSettings.fromJson(org.json.JSONObject().put(Settings.KEY_SWIPE_BINDINGS, encoded))
+        assertEquals(encoded, settings.swipeBindings)
+        val preferences = TestPreferences()
+        assertTrue(settings.saveTo(preferences.value))
+        assertEquals(settings, KeyboardSettings.readFrom(preferences.value))
+        assertEquals(settings, KeyboardSettings.fromJson(settings.toJson()))
     }
 
     @Test

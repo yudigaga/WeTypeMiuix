@@ -36,46 +36,61 @@ import androidx.compose.ui.unit.sp
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-internal enum class SwipePreviewLayout(val rows: List<String>) {
-    Qwerty(listOf(SwipeBindings.QWERTY.take(10), SwipeBindings.QWERTY.substring(10, 19), SwipeBindings.QWERTY.drop(19))),
-    T9(SwipeBindings.T9.chunked(3));
+internal enum class SwipePreviewLayout(val isT9: Boolean, val isDoublePin: Boolean = false) {
+    Qwerty(false),
+    T9(true),
+    DoublePinQwerty(false, true),
+    DoublePinT9(true, true);
 
-    val gestureRows: List<List<SwipePreviewKey>>
-        get() {
-            val characters = rows.map { row ->
-                row.map { key ->
-                    val glyph = key.uppercaseChar().toString()
-                    val legend = secondaryLegend(key)
-                    SwipePreviewKey(key.toString(), glyph, legend?.let { "$key $it" } ?: glyph, legend)
-                }
+    val rows: List<String> get() = if (isT9) t9Rows else qwertyRows
+
+    fun gestureRows(scheme: SwipeDoublePinScheme? = null): List<List<SwipePreviewKey>> {
+        val selectedScheme = if (isDoublePin) requireNotNull(scheme) else null
+        fun function(key: SwipeFunctionKey, width: Float = 1f): SwipePreviewKey {
+            val id = selectedScheme?.bindingId(isT9, key.id) ?: key.bindingId(isT9)
+            val semicolon = key == SwipeFunctionKey.Shift && selectedScheme?.usesSemicolon == true
+            return SwipePreviewKey(id, if (semicolon) ";" else key.glyph, if (semicolon) "大小写／分号" else key.label, weight = width)
+        }
+        val characters = rows.map { row ->
+            row.map { key ->
+                val glyph = key.uppercaseChar().toString()
+                val legend = secondaryLegend(key)
+                val id = selectedScheme?.bindingId(isT9, key.toString()) ?: key.toString()
+                SwipePreviewKey(id, glyph, legend?.let { "$key $it" } ?: glyph, legend)
             }
-            if (this == T9) {
-                return listOf(
-                    characters[0] + function(SwipeFunctionKey.Delete, 0.85f),
-                    characters[1] + function(SwipeFunctionKey.NewLine, 0.85f),
-                    characters[2] + function(SwipeFunctionKey.Emoji, 0.85f),
-                    listOf(function(SwipeFunctionKey.Symbol), function(SwipeFunctionKey.Number), function(SwipeFunctionKey.Space, 1.8f),
-                        function(SwipeFunctionKey.Language), function(SwipeFunctionKey.Enter)),
-                )
-            }
+        }
+        if (isT9) {
             return listOf(
-                characters[0], characters[1],
-                listOf(function(SwipeFunctionKey.Shift, 1.5f)) + characters[2] + function(SwipeFunctionKey.Delete, 1.5f),
-                listOf(function(SwipeFunctionKey.Number, 1.3f), function(SwipeFunctionKey.Emoji), function(SwipeFunctionKey.Punctuation),
-                    function(SwipeFunctionKey.Space, 3.8f), function(SwipeFunctionKey.Language, 1.2f), function(SwipeFunctionKey.Enter, 1.7f)),
+                characters[0] + function(SwipeFunctionKey.Delete, 0.85f),
+                characters[1] + function(SwipeFunctionKey.NewLine, 0.85f),
+                characters[2] + function(SwipeFunctionKey.Emoji, 0.85f),
+                listOf(function(SwipeFunctionKey.Symbol), function(SwipeFunctionKey.Number), function(SwipeFunctionKey.Space, 1.8f),
+                    function(SwipeFunctionKey.Language), function(SwipeFunctionKey.Enter)),
             )
         }
+        return listOf(
+            characters[0], characters[1],
+            listOf(function(SwipeFunctionKey.Shift, 1.5f)) + characters[2] + function(SwipeFunctionKey.Delete, 1.5f),
+            listOf(function(SwipeFunctionKey.Number, 1.3f), function(SwipeFunctionKey.Emoji), function(SwipeFunctionKey.Punctuation),
+                function(SwipeFunctionKey.Space, 3.8f), function(SwipeFunctionKey.Language, 1.2f), function(SwipeFunctionKey.Enter, 1.7f)),
+        )
+    }
 
-    fun resolveKey(savedKey: String?): String? = savedKey?.takeIf { id -> gestureRows.any { row -> row.any { it.id == id } } }
+    fun resolveKey(savedKey: String?, scheme: SwipeDoublePinScheme? = null): String? =
+        savedKey?.takeIf { id -> gestureRows(scheme).any { row -> row.any { it.id == id } } }
 
-    fun secondaryLegend(key: Char): String? = if (this == T9) t9Legends[key.digitToInt() - 1] else null
+    fun secondaryLegend(key: Char): String? = when {
+        !isT9 -> null
+        isDoublePin && key == '1' -> "@"
+        else -> t9Legends[key.digitToInt() - 1]
+    }
 
-    fun keyName(key: String): String = gestureRows.flatten().first { it.id == key }.name
-
-    private fun function(key: SwipeFunctionKey, width: Float = 1f) =
-        SwipePreviewKey(key.bindingId(this == T9), key.glyph, key.label, weight = width)
+    fun keyName(key: String, scheme: SwipeDoublePinScheme? = null): String =
+        gestureRows(scheme).flatten().first { it.id == key }.name
 
     companion object {
+        private val qwertyRows = listOf(SwipeBindings.QWERTY.take(10), SwipeBindings.QWERTY.substring(10, 19), SwipeBindings.QWERTY.drop(19))
+        private val t9Rows = SwipeBindings.T9.chunked(3)
         private val t9Legends = listOf("@#", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ")
     }
 }
@@ -91,8 +106,9 @@ internal fun SwipeKeyPreview(
     actionNames: Array<String>,
     onKeySelect: (String) -> Unit,
     modifier: Modifier = Modifier,
+    scheme: SwipeDoublePinScheme? = null,
 ) {
-    val rows = layout.gestureRows
+    val rows = layout.gestureRows(scheme)
     val gap = Arrangement.spacedBy(4.dp)
     val keyRow: @Composable (List<SwipePreviewKey>, Float) -> Unit = { keys, inset ->
             Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = gap) {
@@ -113,7 +129,7 @@ internal fun SwipeKeyPreview(
             }
     }
     Column(modifier = modifier.fillMaxWidth().selectableGroup(), verticalArrangement = gap) {
-        if (layout == SwipePreviewLayout.T9) {
+        if (layout.isT9) {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = gap) {
                 val colors = MiuixTheme.colorScheme
                 Column(

@@ -14,24 +14,34 @@ internal object SwipeBindings {
     val defaultLabels = listOf("", "←", "→", "↑", "↓", "全选", "剪切", "复制", "粘贴", "退格", "空格", "收起", "切换",
         "模块", "设置", "剪贴板", "常用语")
     private val actions = 1..defaultLabels.lastIndex
-    private val legacyKeys = (QWERTY + T9).map(Char::toString).toSet()
-
-    private fun supports(key: String) = key in legacyKeys || key in SwipeFunctionKey.bindingIds
+    private val supportedKeys = buildSet {
+        addAll((QWERTY + T9).map(Char::toString))
+        addAll(SwipeFunctionKey.bindingIds)
+        for (scheme in SwipeDoublePinScheme.entries) {
+            for (t9 in listOf(false, true)) {
+                for (key in (if (t9) T9 else QWERTY)) add(scheme.bindingId(t9, key.toString()))
+                for (key in SwipeFunctionKey.entries) {
+                    if (key.supports(t9)) add(scheme.bindingId(t9, key.id))
+                }
+            }
+        }
+    }
+    private val maxBindingsLength = supportedKeys.sumOf { it.length + 4 }
 
     fun parse(data: String): Map<String, Int> = buildMap {
-        if (data.length > 1024) return@buildMap
+        if (data.length > maxBindingsLength) return@buildMap
         for (entry in data.split(',')) {
             val separator = entry.indexOf(':')
             if (separator < 1) continue
             val key = entry.substring(0, separator)
-            if (!supports(key)) continue
+            if (key !in supportedKeys) continue
             val action = entry.substring(separator + 1).toIntOrNull() ?: continue
             if (action in actions) put(key, action)
         }
     }
 
     fun encode(bindings: Map<String, Int>): String = bindings.toSortedMap()
-        .filter { (key, action) -> supports(key) && action in actions }
+        .filter { (key, action) -> key in supportedKeys && action in actions }
         .entries.joinToString(",") { (key, action) -> "$key:$action" }
 
     fun labels(data: String): Map<Int, String> {
@@ -61,6 +71,23 @@ internal object SwipeBindings {
     }
 }
 
+internal enum class SwipeDoublePinScheme(val hostId: Int, val title: String) {
+    Sogou(1, "搜狗双拼"),
+    Microsoft(2, "微软双拼"),
+    Xiaohe(3, "小鹤双拼"),
+    Natural(5, "自然码"),
+    PlusPlus(4, "拼音加加"),
+    Ziguang(6, "紫光双拼"),
+    SmartAbc(7, "智能ABC");
+
+    val usesSemicolon: Boolean get() = this == Sogou || this == Microsoft || this == Ziguang
+    fun bindingId(t9: Boolean, key: String) = if (t9) "dp9_${hostId}_$key" else "dp26_${hostId}_$key"
+
+    companion object {
+        fun fromHostId(id: Int) = entries.firstOrNull { it.hostId == id }
+    }
+}
+
 internal enum class SwipeFunctionKey(val id: String, val glyph: String, val label: String, val inQwerty: Boolean = true, val inT9: Boolean = true) {
     Shift("shift", "⇧", "大小写", inT9 = false),
     Delete("delete", "⌫", "退格"),
@@ -74,6 +101,7 @@ internal enum class SwipeFunctionKey(val id: String, val glyph: String, val labe
     Enter("enter", "↵", "回车／搜索");
 
     fun bindingId(t9: Boolean) = if (t9) "t9_$id" else "qwerty_$id"
+    fun supports(t9: Boolean) = if (t9) inT9 else inQwerty
 
     companion object {
         val bindingIds = entries.flatMap { key ->
@@ -85,19 +113,24 @@ internal enum class SwipeFunctionKey(val id: String, val glyph: String, val labe
     }
 }
 
-internal fun swipeBindingKey(keyboardType: String, buttonId: String?): String? {
+internal fun isDoublePinKeyboard(keyboardType: String) = keyboardType == "DoublePinT9" || keyboardType == "DoublePinQwerty"
+
+internal fun swipeBindingKey(keyboardType: String, buttonId: String?, scheme: SwipeDoublePinScheme? = null): String? {
     val prefix = when (keyboardType) {
-        "ChineseT9" -> "S1_key_"
-        "ChineseQwerty" -> "S2_key_"
+        "ChineseT9", "DoublePinT9" -> "S1_key_"
+        "ChineseQwerty", "DoublePinQwerty" -> "S2_key_"
         "EnglishQwerty" -> "S3_key_"
         else -> return null
     }
     if (buttonId == null) return null
-    val t9 = keyboardType == "ChineseT9"
+    val t9 = keyboardType == "ChineseT9" || keyboardType == "DoublePinT9"
+    val doublePin = isDoublePinKeyboard(keyboardType)
     if (buttonId.startsWith(prefix)) {
         val key = buttonId.substring(prefix.length).singleOrNull() ?: return null
-        return key.toString().takeIf { key in (if (t9) SwipeBindings.T9 else SwipeBindings.QWERTY) }
+        if (key !in (if (t9) SwipeBindings.T9 else SwipeBindings.QWERTY)) return null
+        return if (doublePin) scheme?.bindingId(t9, key.toString()) else key.toString()
     }
     val key = SwipeFunctionKey.fromHostId(buttonId) ?: return null
-    return key.bindingId(t9).takeIf { if (t9) key.inT9 else key.inQwerty }
+    if (!key.supports(t9)) return null
+    return if (doublePin) scheme?.bindingId(t9, key.id) else key.bindingId(t9)
 }

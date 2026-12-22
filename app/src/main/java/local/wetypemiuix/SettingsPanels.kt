@@ -166,10 +166,12 @@ internal fun FeedbackPanel(
 @Composable
 internal fun SwipePanel(settings: KeyboardSettings, update: (KeyboardSettings) -> Unit, enabled: Boolean) {
     var layoutIndex by rememberSaveable { mutableIntStateOf(0) }
+    var schemeIndex by rememberSaveable { mutableIntStateOf(0) }
     var savedKey by rememberSaveable { mutableStateOf<String?>(null) }
     var editorOpen by rememberSaveable { mutableStateOf(false) }
     val layout = SwipePreviewLayout.entries[layoutIndex]
-    val selectedKey = layout.resolveKey(savedKey)
+    val scheme = SwipeDoublePinScheme.entries[schemeIndex].takeIf { layout.isDoublePin }
+    val selectedKey = layout.resolveKey(savedKey, scheme)
     val bindings = remember(settings.swipeBindings) { SwipeBindings.parse(settings.swipeBindings) }
     val customLabels = remember(settings.swipeLabels) { SwipeBindings.labels(settings.swipeLabels) }
     val actionNames = stringArrayResource(R.array.swipe_actions)
@@ -184,6 +186,18 @@ internal fun SwipePanel(settings: KeyboardSettings, update: (KeyboardSettings) -
                 }
             },
         )
+        if (scheme != null) {
+            OverlayDropdownPreference(
+                title = stringResource(R.string.swipe_double_pin_scheme), items = SwipeDoublePinScheme.entries.map { it.title },
+                selectedIndex = schemeIndex, onSelectedIndexChange = { index ->
+                    if (schemeIndex != index) {
+                        schemeIndex = index
+                        savedKey = null
+                        editorOpen = false
+                    }
+                },
+            )
+        }
         Text(
             stringResource(R.string.swipe_select_hint), color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             style = MiuixTheme.textStyles.body2, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
@@ -191,7 +205,7 @@ internal fun SwipePanel(settings: KeyboardSettings, update: (KeyboardSettings) -
         SwipeKeyPreview(layout, selectedKey, bindings, customLabels, actionNames, onKeySelect = { key ->
             savedKey = key
             editorOpen = true
-        }, modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 16.dp))
+        }, modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 16.dp), scheme = scheme)
         SettingDivider()
         Flag(settings, update, enabled, Settings.KEY_SHOW_SWIPE_LABELS, R.string.swipe_show_labels)
     }
@@ -199,7 +213,7 @@ internal fun SwipePanel(settings: KeyboardSettings, update: (KeyboardSettings) -
     if (selectedKey != null) {
         val action = bindings[selectedKey] ?: 0
         SwipeActionEditor(
-            visible = editorOpen, keyName = layout.keyName(selectedKey), action = action, actionNames = actionNames,
+            visible = editorOpen, keyName = layout.keyName(selectedKey, scheme), action = action, actionNames = actionNames,
             label = customLabels[action].orEmpty(), enabled = enabled,
             onActionChange = { if (enabled) update(settings.withSwipeBinding(selectedKey, it)) },
             onLabelChange = { if (enabled) update(settings.withSwipeLabel(action, it)) },

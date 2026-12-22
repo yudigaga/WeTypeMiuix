@@ -35,6 +35,7 @@ internal fun XposedInterface.installMiuiClipboardProvider(
     } catch (error: ClassNotFoundException) {
         log(Log.WARN, TAG, "MIUI clipboard app source model was not found", error)
     }
+    installClipboardBatchRetentionHook(loader)
     try {
         System.loadLibrary("dexkit")
         val methods = DexKitBridge.create(sourceDir).use { bridge ->
@@ -155,6 +156,52 @@ internal fun XposedInterface.installClipboardRetentionWriteHook(
         if (arguments == null) chain.proceed() else chain.proceed(arguments)
     }
     log(Log.INFO, TAG, "Installed MIUI clipboard retention and capacity hook")
+}
+
+internal fun XposedInterface.installClipboardBatchRetentionHook(loader: ClassLoader) {
+    try {
+        val manager = Class.forName(CLIPBOARD_MANAGER, false, loader)
+        val model = Class.forName(CLIPBOARD_MODEL, false, loader)
+        val merge = manager.getDeclaredMethod(
+            "addContentListToJsonArray", String::class.java, Boolean::class.javaPrimitiveType!!,
+            List::class.java, String::class.java,
+        )
+        val parse = manager.getDeclaredMethod("jsonToBeanList", String::class.java).apply { isAccessible = true }
+        val time = model.getMethod("getTime")
+        val isTemp = model.getMethod("isTemp")
+        val device = model.getMethod("getDeviceId")
+        val toJson = model.getMethod("toJSONObject")
+        hook(merge).intercept { chain ->
+            val deviceId = chain.getArg(0) as? String
+            val keepTemporary = chain.getArg(1) as Boolean
+            val incoming = chain.getArg(2) as List<*>
+            val existing = chain.getArg(3) as String
+            val merged = try {
+                val history = parse.invoke(null, existing) as Collection<*>
+                val combined = LinkedHashSet(incoming.filterNotNull())
+                combined.addAll(history.filterNotNull())
+                // The host's sync merge writes back to the same local history as a single copy.
+                val entries = combined.sortedByDescending { time.invoke(it) as Long }
+                    .asSequence().filter {
+                        keepTemporary || isTemp.invoke(it) != true || deviceId.isNullOrEmpty() || device.invoke(it) != deviceId
+                    }.take(MAX_CLIPBOARD_ENTRIES)
+                JSONArray().apply {
+                    entries.forEach { put(toJson.invoke(it) as JSONObject) }
+                }.toString()
+            } catch (error: ReflectiveOperationException) {
+                log(Log.WARN, TAG, "MIUI clipboard sync history could not be merged", error)
+                null
+            }
+            merged ?: chain.proceed()
+        }
+        log(Log.INFO, TAG, "Installed MIUI clipboard sync retention hook")
+    } catch (error: ReflectiveOperationException) {
+        log(Log.WARN, TAG, "MIUI clipboard sync merge method was not found", error)
+    } catch (error: LinkageError) {
+        log(Log.WARN, TAG, "MIUI clipboard sync retention hook could not be linked", error)
+    } catch (error: HookFailedError) {
+        log(Log.WARN, TAG, "MIUI clipboard sync retention hook could not be installed", error)
+    }
 }
 
 private fun resolveClipboardStorage(

@@ -45,8 +45,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 @Composable
 internal fun KeyboardAppearancePreview(settings: KeyboardSettings, modifier: Modifier = Modifier) {
     var layoutIndex by rememberSaveable { mutableIntStateOf(SwipePreviewLayout.Qwerty.ordinal) }
-    val layouts = stringArrayResource(R.array.swipe_layouts)
-    val layout = SwipePreviewLayout.entries[layoutIndex]
+    val layouts = stringArrayResource(R.array.swipe_layouts).take(2)
+    val layout = if (layoutIndex == 1) SwipePreviewLayout.T9 else SwipePreviewLayout.Qwerty
     val colors = MiuixTheme.colorScheme
     val night = isSystemInDarkTheme()
     val customColor = settings.int(Settings.KEY_CUSTOM_THEME_COLOR)
@@ -171,19 +171,17 @@ internal fun KeyboardAppearancePreview(settings: KeyboardSettings, modifier: Mod
 
 private data class PreviewKey(val label: String, val hint: String? = null, val function: Boolean = false, val pressed: Boolean = false)
 
-private fun previewRows(layout: SwipePreviewLayout): List<List<PreviewKey>> = when (layout) {
-    SwipePreviewLayout.Qwerty -> listOf("QWERTYUIOP", "ASDFGHJKL", "⇧ZXCVBNM⌫").mapIndexed { row, keys ->
+private fun previewRows(layout: SwipePreviewLayout): List<List<PreviewKey>> =
+    if (!layout.isT9) listOf("QWERTYUIOP", "ASDFGHJKL", "⇧ZXCVBNM⌫").mapIndexed { row, keys ->
         keys.mapIndexed { column, key ->
             PreviewKey(key.toString(), if (row == 0) ((column + 1) % 10).toString() else null,
                 function = key == '⇧' || key == '⌫', pressed = key == 'D')
         }
-    }
-    SwipePreviewLayout.T9 -> layout.rows.mapIndexed { row, numbers ->
+    } else layout.rows.mapIndexed { row, numbers ->
         listOf(PreviewKey(listOf("，", "。", "？")[row], function = true)) + numbers.map { number ->
             PreviewKey(requireNotNull(layout.secondaryLegend(number)), number.toString(), pressed = number == '5')
         } + PreviewKey(listOf("⌫", "换行", "发送")[row], function = true)
     }
-}
 
 private fun previewCorner(value: Int, stock: Int, max: Int): RoundedCornerShape =
     RoundedCornerShape(if (value < 0) stock.dp else (value / 3f).coerceAtMost(max.toFloat()).dp)

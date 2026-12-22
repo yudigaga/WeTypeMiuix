@@ -26,5 +26,9 @@ class MiuiClipboardManager {
             val array = JSONArray(history)
             for (index in 0 until array.length()) add(ClipboardContentModel.fromJSONObject(array.getJSONObject(index)))
         }
+
+        @JvmStatic
+        fun addContentListToJsonArray(deviceId: String?, keepTemporary: Boolean, incoming: List<ClipboardContentModel>, history: String): String =
+            error("The fixture calls the installed batch hook")
     }
 }

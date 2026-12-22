@@ -185,8 +185,9 @@ class WeTypeModule : XposedModule() {
             moduleLog(preferences, Log.WARN, "WeType feedback methods could not be resolved", error)
         }
         try {
-            installSwipeHooks(this, loader, preferences, panels) { currentService?.get() }
-            installSwipeLabels(loader, preferences)
+            val doublePin = WeTypeDoublePinScheme(loader)
+            installSwipeHooks(this, loader, preferences, panels, doublePin) { currentService?.get() }
+            installSwipeLabels(loader, preferences, doublePin)
         } catch (error: ReflectiveOperationException) {
             moduleLog(preferences, Log.WARN, "WeType swipe gestures could not be installed", error)
         }

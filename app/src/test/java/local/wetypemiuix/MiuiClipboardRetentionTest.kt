@@ -9,6 +9,7 @@ import java.lang.reflect.Executable
 import java.lang.reflect.Proxy
 import java.util.Base64
 import local.wetypemiuix.hook.installMiuiClipboardRetention
+import local.wetypemiuix.hook.installClipboardBatchRetentionHook
 import local.wetypemiuix.hook.installClipboardRetentionWriteHook
 import local.wetypemiuix.hook.refreshLocalClipboardTimes
 import local.wetypemiuix.hook.rewriteWebpThumbnails
@@ -104,6 +105,66 @@ class MiuiClipboardRetentionTest {
         assertEquals(200, expanded.length())
         assertEquals("new", expanded.getJSONObject(0).getString("content"))
         assertEquals("old-7", expanded.getJSONObject(199).getString("content"))
+    }
+
+    @Test
+    fun syncingAnotherDeviceDoesNotTrimExistingHistoryToTwenty() {
+        val hooks = linkedMapOf<Executable, XposedInterface.Hooker>()
+        framework(hooks).installClipboardBatchRetentionHook(requireNotNull(MiuiClipboardManager::class.java.classLoader))
+        val history = JSONArray().apply {
+            for (time in 1L..21L) put(ClipboardContentModel("local-$time", time).toJSONObject())
+        }.toString()
+        val incoming = listOf(ClipboardContentModel("remote-22", 22L))
+        val first = runBatchMerge(hooks, "remote", true, incoming, history)
+        assertEquals(22, first.length())
+        assertEquals("remote-22", first.getJSONObject(0).getString("content"))
+        assertEquals("local-1", first.getJSONObject(21).getString("content"))
+        val second = runBatchMerge(hooks, "remote", true, listOf(ClipboardContentModel("remote-23", 23L)), first.toString())
+        assertEquals(23, second.length())
+        assertEquals("local-1", second.getJSONObject(22).getString("content"))
+    }
+
+    @Test
+    fun batchMergeSharesTheCapacityAndKeepsNativeTemporaryItemFiltering() {
+        val hooks = linkedMapOf<Executable, XposedInterface.Hooker>()
+        framework(hooks).installClipboardBatchRetentionHook(requireNotNull(MiuiClipboardManager::class.java.classLoader))
+        val history = JSONArray().apply {
+            for (time in 1L..205L) put(ClipboardContentModel("local-$time", time).toJSONObject())
+        }.toString()
+        val incoming = listOf(
+            ClipboardContentModel("fresh-entry", 206L),
+            ClipboardContentModel("remove-this-device", 207L, "remote", true),
+            ClipboardContentModel("keep-other-device", 208L, "other", true),
+            ClipboardContentModel("local-205", 209L),
+        )
+        val merged = runBatchMerge(hooks, "remote", false, incoming, history)
+        val names = (0 until merged.length()).map { merged.getJSONObject(it).getString("content") }
+        assertEquals(200, merged.length())
+        assertEquals(listOf("local-205", "keep-other-device", "fresh-entry"), names.take(3))
+        assertEquals(1, names.count { it == "local-205" })
+        assertTrue("remove-this-device" !in names)
+        assertEquals("local-8", names.last())
+    }
+
+    private fun runBatchMerge(
+        hooks: Map<Executable, XposedInterface.Hooker>,
+        device: String,
+        keepTemporary: Boolean,
+        incoming: List<ClipboardContentModel>,
+        existing: String,
+    ): JSONArray {
+        val (method, hook) = hooks.entries.single()
+        val args = listOf(device, keepTemporary, incoming, existing)
+        val chain = proxy<XposedInterface.Chain> { name, arguments ->
+            when (name) {
+                "getExecutable" -> method
+                "getArgs" -> args
+                "getArg" -> args[arguments.single() as Int]
+                "proceed" -> error("The native 20-entry merge must not run")
+                else -> error(name)
+            }
+        }
+        return JSONArray(hook.intercept(chain) as String)
     }
 
     @Test

@@ -13,6 +13,7 @@ import java.lang.ref.WeakReference
 import kotlin.math.abs
 import local.wetypemiuix.Settings
 import local.wetypemiuix.SwipeBindings
+import local.wetypemiuix.isDoublePinKeyboard
 import local.wetypemiuix.swipeBindingKey
 
 internal fun installSwipeHooks(
@@ -20,6 +21,7 @@ internal fun installSwipeHooks(
     loader: ClassLoader,
     prefs: SharedPreferences,
     panels: NativePanels,
+    doublePin: WeTypeDoublePinScheme,
     currentService: () -> InputMethodService?,
 ) {
     val keyboard = Class.forName("com.tencent.wetype.plugin.hld.keyboard.selfdraw.o", false, loader)
@@ -47,7 +49,8 @@ internal fun installSwipeHooks(
                 val type = (keyType.invoke(view) as Enum<*>).name
                 val button = actionButton.invoke(view)
                 val buttonId = button?.let { id.invoke(it) as? String }
-                val key = swipeBindingKey(type, buttonId)
+                val scheme = if (isDoublePinKeyboard(type)) doublePin.current() else null
+                val key = swipeBindingKey(type, buttonId, scheme)
                 val action = key?.let(bindings::get)
                 if (action != null) gesture = SwipeGesture(view, event, action)
             }

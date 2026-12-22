@@ -11,9 +11,10 @@ import android.view.View
 import io.github.libxposed.api.XposedInterface
 import local.wetypemiuix.Settings
 import local.wetypemiuix.SwipeBindings
+import local.wetypemiuix.isDoublePinKeyboard
 import local.wetypemiuix.swipeBindingKey
 
-internal fun XposedInterface.installSwipeLabels(loader: ClassLoader, preferences: SharedPreferences) {
+internal fun XposedInterface.installSwipeLabels(loader: ClassLoader, preferences: SharedPreferences, doublePin: WeTypeDoublePinScheme) {
     val keyboard = Class.forName("com.tencent.wetype.plugin.hld.keyboard.selfdraw.o", false, loader)
     val layoutItem = Class.forName("com.tencent.wetype.plugin.hld.keyboard.selfdraw.k", false, loader)
     val drawKeyboard = keyboard.getDeclaredMethod("draw", Canvas::class.java)
@@ -41,6 +42,7 @@ internal fun XposedInterface.installSwipeLabels(loader: ClassLoader, preferences
 
         val view = chain.thisObject as View
         val type = (keyboardType.invoke(view) as Enum<*>).name
+        val scheme = if (isDoublePinKeyboard(type)) doublePin.current() ?: return@intercept result else null
         val storedLabels = preferences.getString(Settings.KEY_SWIPE_LABELS, "").orEmpty()
         if (storedLabels != cachedLabels) {
             cachedLabels = storedLabels
@@ -54,7 +56,7 @@ internal fun XposedInterface.installSwipeLabels(loader: ClassLoader, preferences
             Configuration.UI_MODE_NIGHT_YES
         labels.configure(night, metrics.density, preferredSize)
         for (item in visibleKeys.invoke(view) as List<*>) {
-            val key = swipeBindingKey(type, layoutId.get(item) as? String) ?: continue
+            val key = swipeBindingKey(type, layoutId.get(item) as? String, scheme) ?: continue
             val action = actions[key] ?: continue
             val label = customLabels[action] ?: SwipeBindings.defaultLabels.getOrNull(action).orEmpty()
             if (label.isNotEmpty()) labels.draw(canvas, label, layoutBounds.get(item) as Rect)
