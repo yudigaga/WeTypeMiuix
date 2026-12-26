@@ -5,14 +5,14 @@ import android.util.Log
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.error.HookFailedError
 import java.lang.reflect.Executable
+import local.wetypemiuix.Settings
 
-private const val MIN_LOCAL_HISTORY_SIZE = 200
 private const val LOCAL_CLIPBOARD_SOURCE = 0
 private const val TEXT_RECORD = 0L
 private const val IMAGE_RECORD = 1L
 private const val CLIPBOARD_HOST = "com.tencent.wetype.plugin.hld"
 
-internal fun XposedInterface.installWeTypeClipboardRetention(loader: ClassLoader, preferences: SharedPreferences) {
+internal fun XposedInterface.installWeTypeClipboardRetention(loader: ClassLoader, preferences: SharedPreferences): Boolean {
     val hooks = mutableListOf<XposedInterface.HookHandle>()
     try {
         val manager = Class.forName("$CLIPBOARD_HOST.clipboard.B", false, loader)
@@ -73,11 +73,14 @@ internal fun XposedInterface.installWeTypeClipboardRetention(loader: ClassLoader
         }
 
         val compactLocalHistory = ThreadLocal<Int>()
+        val cleanupLimit = ThreadLocal<Int>()
         intercept(cleanup) { chain ->
+            cleanupLimit.set(preferences.clipboardCapacity(Settings.KEY_WETYPE_CAPACITY))
             try {
                 chain.proceed()
             } finally {
                 compactLocalHistory.remove()
+                cleanupLimit.remove()
             }
         }
         intercept(countRecords) { chain ->
@@ -86,7 +89,7 @@ internal fun XposedInterface.installWeTypeClipboardRetention(loader: ClassLoader
             count
         }
         intercept(maxRecords) { chain ->
-            val capacity = maxOf(chain.proceed() as Int, MIN_LOCAL_HISTORY_SIZE)
+            val capacity = maxOf(chain.proceed() as Int, cleanupLimit.get() ?: preferences.clipboardCapacity(Settings.KEY_WETYPE_CAPACITY))
             if ((compactLocalHistory.get() ?: 0) <= capacity) compactLocalHistory.remove()
             capacity
         }
@@ -100,6 +103,7 @@ internal fun XposedInterface.installWeTypeClipboardRetention(loader: ClassLoader
         deoptimize(loadHistory)
         deoptimize(cleanup)
         moduleLog(preferences, Log.INFO, "Installed WeType clipboard retention and capacity hooks")
+        return true
     } catch (error: ReflectiveOperationException) {
         hooks.asReversed().forEach { it.unhook() }
         moduleLog(preferences, Log.WARN, "WeType clipboard retention interfaces were not found", error)
@@ -110,4 +114,8 @@ internal fun XposedInterface.installWeTypeClipboardRetention(loader: ClassLoader
         hooks.asReversed().forEach { it.unhook() }
         moduleLog(preferences, Log.WARN, "WeType clipboard retention interfaces could not be linked", error)
     }
+    return false
 }
+
+internal fun SharedPreferences.clipboardCapacity(key: String): Int =
+    getInt(key, Settings.DEFAULT_CAPACITY).coerceIn(Settings.integers.getValue(key).range)

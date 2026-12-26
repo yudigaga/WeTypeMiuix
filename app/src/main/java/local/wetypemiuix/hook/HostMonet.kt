@@ -20,11 +20,14 @@ import io.github.libxposed.api.XposedInterface
 import java.util.Collections
 import java.util.WeakHashMap
 import local.wetypemiuix.Settings
-import local.wetypemiuix.monetToneColor
+import local.wetypemiuix.appearanceKey
 
 internal fun Context.isNightUi(): Boolean = resources.isNight()
 
-internal fun SharedPreferences.usesKeyboardMonet(): Boolean = getInt(Settings.KEY_KEY_THEME, 0) == Settings.THEME_MONET
+internal fun SharedPreferences.usesKeyboardMonet(assets: HostMonetAssets): Boolean {
+    val dark = getBoolean(Settings.KEY_SEPARATE_DARK, false) && assets.night
+    return getInt(appearanceKey(Settings.KEY_KEY_THEME, dark), 0) == Settings.THEME_MONET
+}
 
 internal class HostMonetSkin(loader: ClassLoader) {
     private val owner = Class.forName("com.tencent.wetype.plugin.hld.skin.e", false, loader)
@@ -100,16 +103,16 @@ private class HostMonetColors(private val skin: HostMonetSkin, private val asset
         } ?: return null
         val light = weTypeMonetColorRole(mapped, false) ?: return null
         val dark = weTypeMonetColorRole(mapped, true) ?: light
-        return assets.color(resources, if (light != dark && skin.night(resources, theme)) dark else light)
+        return assets.color(if (light != dark && skin.night(resources, theme)) dark else light)
     }
 
     fun replaceDrawable(resources: Resources, id: Int, theme: Resources.Theme?): Drawable? {
         val replacement = weTypeMonetDrawable(id)
         if (replacement == 0 || !isHostResource(resources, id)) return null
-        val drawable = assets.drawable(resources, replacement) ?: return null
+        val drawable = assets.drawable(replacement) ?: return null
         if (id == 0x7f0801c0 || id == 0x7f0801c1) {
             val role = if (skin.night(resources, theme)) MonetToneRole.OnSurfaceDark else MonetToneRole.OnSurfaceLight
-            drawable.setTint(assets.color(resources, role))
+            drawable.setTint(assets.color(role))
         }
         return drawable
     }
@@ -137,7 +140,7 @@ private class HostMonetColors(private val skin: HostMonetSkin, private val asset
             val stops = synchronized(originalFrostedStops) {
                 originalFrostedStops[gradient] ?: gradient.colors?.also { originalFrostedStops[gradient] = it.copyOf() }
             } ?: return gradient
-            val tone = assets.color(resources, frosted)
+            val tone = assets.color(frosted)
             val night = frosted == MonetToneRole.SecondaryContainerDark
             gradient.colors = IntArray(stops.size) { index -> tintMonetFrostedStop(stops[index], tone, night) }
             return gradient
@@ -151,7 +154,7 @@ private class HostMonetColors(private val skin: HostMonetSkin, private val asset
             val tinted = drawable.mutate()
             val surface = if (tinted is LayerDrawable) tinted.getDrawable(0) else tinted
             if (surface is GradientDrawable) {
-                val base = assets.color(resources, deck)
+                val base = assets.color(deck)
                 val stops = surface.colors
                 if (stops == null) surface.setColor(base)
                 else surface.colors = IntArray(stops.size) { index ->
@@ -164,11 +167,11 @@ private class HostMonetColors(private val skin: HostMonetSkin, private val asset
         if (id == 0x7f0800a5 && drawable is GradientDrawable && isHostResource(resources, id)) {
             val color = if (Build.VERSION.SDK_INT >= 34) {
                 try {
-                    assets.paletteResources(resources).getColor(android.R.color.system_primary_fixed_dim, null)
+                    assets.paletteResources().getColor(android.R.color.system_primary_fixed_dim, null)
                 } catch (_: Resources.NotFoundException) {
-                    assets.color(resources, MonetToneRole.PrimaryDark)
+                    assets.color(MonetToneRole.PrimaryDark)
                 }
-            } else assets.color(resources, MonetToneRole.PrimaryDark)
+            } else assets.color(MonetToneRole.PrimaryDark)
             return (drawable.mutate() as GradientDrawable).apply { setColor(color) }
         }
         val foreground = when (id) {
@@ -180,7 +183,7 @@ private class HostMonetColors(private val skin: HostMonetSkin, private val asset
             else -> null
         }
         return if (foreground != null && isHostResource(resources, id)) {
-            drawable.mutate().apply { setTint(assets.color(resources, foreground)) }
+            drawable.mutate().apply { setTint(assets.color(foreground)) }
         } else drawable
     }
 }
@@ -195,7 +198,7 @@ internal fun XposedInterface.installMonetResourceColors(
     val themeType = Resources.Theme::class.java
     val int = Int::class.javaPrimitiveType!!
     val bool = Boolean::class.javaPrimitiveType!!
-    val enabled = preferences::usesKeyboardMonet
+    fun enabled() = preferences.usesKeyboardMonet(assets)
     val typedReferences = Collections.synchronizedMap(WeakHashMap<TypedArray, IntArray>())
 
     fun rememberReferences(attrs: AttributeSet?, styleable: IntArray, array: Any?) {
@@ -340,31 +343,31 @@ internal fun XposedInterface.installMonetInputInsetFill(loader: ClassLoader, pre
     for (refresh in listOf(service.getDeclaredMethod("onCreateInputView"), service.getDeclaredMethod("onWindowShown"),
         service.getDeclaredMethod("onConfigurationChanged", Configuration::class.java))) {
         hook(refresh).intercept { chain ->
-            if (preferences.usesKeyboardMonet()) assets.refreshPalette()
+            if (preferences.usesKeyboardMonet(assets)) assets.refreshPalette()
             chain.proceed()
         }
     }
 
     hook(setFill).intercept { chain ->
         val result = chain.proceed()
-        if (preferences.usesKeyboardMonet()) {
+        if (preferences.usesKeyboardMonet(assets)) {
             val context = chain.thisObject as Context
             val drawable = insetDrawable.get(context)
             if (drawable != null) {
                 val alpha = Color.alpha((paintField.get(drawable) as Paint).color)
                 val night = skin.night(context.resources, skin.theme())
                 val role = if (night) MonetToneRole.SurfaceContainerDark else MonetToneRole.SurfaceContainerLight
-                val backdrop = assets.color(context.resources, role) and 0x00ffffff
+                val backdrop = assets.color(role) and 0x00ffffff
                 setColor.invoke(drawable, (alpha shl 24) or backdrop)
                 val activeRole = if (night) MonetToneRole.SecondaryContainerDark else MonetToneRole.SecondaryContainerLight
                 val keyRole = if (night) MonetToneRole.SurfaceContainerHighestDark else MonetToneRole.SurfaceContainerLowestLight
                 val primaryRole = if (night) MonetToneRole.PrimaryDark else MonetToneRole.PrimaryLight
                 val palette = "Monet skin=${if (night) "dark" else "light"} systemNight=${context.isNightUi()} " +
-                    "source=${assets.paletteResources(context.resources).javaClass.simpleName} " +
+                    "source=${assets.paletteResources().javaClass.simpleName} " +
                     "deck=#${Integer.toHexString(backdrop or 0xff000000.toInt())} " +
-                    "primary=#${Integer.toHexString(assets.color(context.resources, primaryRole))} " +
-                    "key=#${Integer.toHexString(assets.color(context.resources, keyRole))} " +
-                    "candidate=#${Integer.toHexString(assets.color(context.resources, activeRole))}"
+                    "primary=#${Integer.toHexString(assets.color(primaryRole))} " +
+                    "key=#${Integer.toHexString(assets.color(keyRole))} " +
+                    "candidate=#${Integer.toHexString(assets.color(activeRole))}"
                 if (lastPalette != palette) {
                     lastPalette = palette
                     moduleLog(preferences, Log.INFO, palette)
@@ -396,7 +399,7 @@ internal fun XposedInterface.installMonetCandidatePalette(
 
     // These three native getters otherwise use colors captured in static fields during IME startup.
     fun palette(chain: XposedInterface.Chain, light: Int, dark: Int, clipboard: Boolean = false): Any? {
-        if (!preferences.usesKeyboardMonet()) return chain.proceed()
+        if (!preferences.usesKeyboardMonet(assets)) return chain.proceed()
         val theme = skin.theme()
         val resources = theme?.resources ?: context.resources
         val id = if (clipboard) clipboardCandidateLight else if (skin.night(resources, theme)) dark else light

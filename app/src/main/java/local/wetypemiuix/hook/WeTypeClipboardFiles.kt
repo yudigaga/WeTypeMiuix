@@ -59,7 +59,8 @@ internal class WeTypeClipboardFiles(loader: ClassLoader) {
         val api = native ?: return emptyList()
         return try {
             if (!api.international && api.isClipboardAgreed.invoke(null, ime) != true) return emptyList()
-            val records = readHistory(ime, api) + readSyncedHistory(ime, api)
+            // This panel can sample WebP directly when a row becomes visible.
+            val records = readWithOriginalThumbnails { readHistory(ime, api) + readSyncedHistory(ime, api) }
             val display = api.classify.invoke(null, records) as List<*>
             val attachments = linkedMapOf<Pair<Long, List<String>>, WeTypeClipboardAttachment>()
             for (model in display.filterNotNull()) {

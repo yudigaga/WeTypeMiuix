@@ -31,6 +31,7 @@ internal data class SettingsState(
     val settings: KeyboardSettings = KeyboardSettings(),
     val saving: Boolean = false,
     val notice: SettingsNotice? = null,
+    val applyHint: String? = null,
 )
 
 class ModuleApplication : Application(), XposedServiceHelper.OnServiceListener {
@@ -39,6 +40,12 @@ class ModuleApplication : Application(), XposedServiceHelper.OnServiceListener {
     private var boundService: XposedService? = null
     private var remotePreferences: SharedPreferences? = null
     internal val state = mutableState.asStateFlow()
+    internal fun statusService(): XposedService? = boundService
+
+    @MainThread
+    internal fun clearApplyHint() {
+        mutableState.value = mutableState.value.copy(applyHint = null)
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -153,7 +160,8 @@ class ModuleApplication : Application(), XposedServiceHelper.OnServiceListener {
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 try {
-                    current.copy(settings = action(service, preferences, current.settings), notice = success)
+                    val saved = action(service, preferences, current.settings)
+                    current.copy(settings = saved, notice = success, applyHint = applyHint(current.settings, saved))
                 } catch (_: InvalidModuleFile) {
                     current.copy(notice = invalid)
                 } catch (_: JSONException) {

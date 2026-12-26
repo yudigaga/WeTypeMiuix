@@ -22,9 +22,23 @@ internal object Settings {
     const val KEY_HIDE_TOOLBAR_LOGO = "hide_toolbar_logo"
     const val KEY_PINYIN_START_OFFSET = "pinyin_start_offset"
     const val KEY_SWIPE_BINDINGS = "swipe_bindings"
+    const val KEY_SWIPE_DISTANCE_DP = "swipe_distance_dp"
+    const val KEY_SWIPE_UP_DISTANCE_DP = "swipe_up_distance_dp"
+    const val KEY_SWIPE_TEXTS = "swipe_texts"
+    const val KEY_SWIPE_LABEL_SIZE = "swipe_label_size"
+    const val KEY_SWIPE_LABEL_X = "swipe_label_x"
+    const val KEY_SWIPE_LABEL_Y = "swipe_label_y"
+    const val KEY_SWIPE_LABEL_COLOR = "swipe_label_color"
+    const val KEY_SWIPE_CUSTOM_COLOR = "swipe_custom_color"
     const val KEY_SHOW_SWIPE_LABELS = "show_swipe_labels"
     const val KEY_SWIPE_LABELS = "swipe_labels"
     const val KEY_KEY_THEME = "key_theme"
+    const val KEY_SEPARATE_DARK = "separate_dark_appearance"
+    const val KEY_DARK_CONFIGURED = "dark_appearance_configured"
+    const val KEY_KEY_GAP = "key_extra_gap_dp"
+    const val KEY_HEIGHT_SCALE = "keyboard_height_scale"
+    const val KEY_SHADOW_SCALE = "key_shadow_scale"
+    const val KEY_PRESS_SCALE = "key_press_shrink"
     const val KEY_MAIN_TEXT_SCALE = "main_text_scale"
     const val KEY_SUB_TEXT_SCALE = "sub_text_scale"
     const val KEY_CANDIDATE_CORNER = "candidate_corner"
@@ -45,6 +59,9 @@ internal object Settings {
     const val KEY_BLUR_RADIUS_LIGHT = "blur_radius_light"
     const val KEY_BLUR_RADIUS_DARK = "blur_radius_dark"
     const val KEY_CLIPBOARD_CARD_OPACITY = "clipboard_card_opacity"
+    const val KEY_SYSTEM_CAPACITY = "system_clipboard_capacity"
+    const val KEY_WETYPE_CAPACITY = "wetype_clipboard_capacity"
+    const val DEFAULT_CAPACITY = 200
     const val KEY_MIUI_CLIPBOARD_FILTERS = "miui_clipboard_filters"
     const val KEY_WETYPE_CLIPBOARD_FILTERS = "wetype_clipboard_filters"
     const val KEY_MIUI_CLIPBOARD_HIDE_SEARCH = "miui_clipboard_hide_search"
@@ -61,6 +78,7 @@ internal object Settings {
     const val SOUND_IMPORTED = 5
     const val DEFAULT_VIBRATION_DURATION = 15
     const val DEFAULT_VIBRATION_AMPLITUDE = 128
+    const val DEFAULT_SWIPE_DISTANCE_DP = 28
 
     fun customSoundName(revision: Int): String = "custom-key-sound-${revision % 2}.wav"
 
@@ -76,7 +94,17 @@ internal object Settings {
         KEY_VIBRATION_AMPLITUDE to IntPreference(0..255, DEFAULT_VIBRATION_AMPLITUDE),
         KEY_KEY_CORNER to IntPreference(-1..96, -1),
         KEY_PINYIN_START_OFFSET to IntPreference(0..24, 0),
+        KEY_SWIPE_DISTANCE_DP to IntPreference(12..64, DEFAULT_SWIPE_DISTANCE_DP),
+        KEY_SWIPE_UP_DISTANCE_DP to IntPreference(12..64, DEFAULT_SWIPE_DISTANCE_DP),
+        KEY_SWIPE_LABEL_SIZE to IntPreference(6..16, 10),
+        KEY_SWIPE_LABEL_X to IntPreference(-12..12, 0),
+        KEY_SWIPE_LABEL_Y to IntPreference(-12..12, 0),
+        KEY_SWIPE_LABEL_COLOR to IntPreference(Int.MIN_VALUE..Int.MAX_VALUE, 0xff17684f.toInt()),
         KEY_KEY_THEME to IntPreference(0..THEME_MONET, 0),
+        KEY_KEY_GAP to IntPreference(0..6, 0),
+        KEY_HEIGHT_SCALE to IntPreference(85..115, 100),
+        KEY_SHADOW_SCALE to IntPreference(0..200, 100),
+        KEY_PRESS_SCALE to IntPreference(0..12, 0),
         KEY_MAIN_TEXT_SCALE to IntPreference(75..125, 100),
         KEY_SUB_TEXT_SCALE to IntPreference(75..125, 100),
         KEY_CANDIDATE_CORNER to IntPreference(-1..60, -1),
@@ -92,15 +120,18 @@ internal object Settings {
         KEY_BLUR_RADIUS_LIGHT to IntPreference(-1..160, -1),
         KEY_BLUR_RADIUS_DARK to IntPreference(-1..160, -1),
         KEY_CLIPBOARD_CARD_OPACITY to IntPreference(20..100, 100),
+        KEY_SYSTEM_CAPACITY to IntPreference(20..500, DEFAULT_CAPACITY),
+        KEY_WETYPE_CAPACITY to IntPreference(20..500, DEFAULT_CAPACITY),
         KEY_MIUI_CLIPBOARD_FILTERS to IntPreference(0..MiuiClipboardCategory.ALL, MiuiClipboardCategory.ALL),
         KEY_WETYPE_CLIPBOARD_FILTERS to IntPreference(0..MiuiClipboardCategory.ALL, MiuiClipboardCategory.ALL),
         KEY_BOTTOM_BAR_TEXT_SIZE to IntPreference(11..18, 13),
         KEY_BOTTOM_BAR_COLOR to IntPreference(Int.MIN_VALUE..Int.MAX_VALUE, 0xfff2f3f5.toInt()),
-    )
+    ).withDarkAppearance()
 
     val flags = setOf(
+        KEY_SEPARATE_DARK, KEY_DARK_CONFIGURED,
         KEY_MUTE_VIBRATION, KEY_HIDE_PHRASE_HINT, KEY_HIDE_KEY_PREVIEW, KEY_HIDE_TOOLBAR_LOGO, KEY_BOTTOM_BAR,
-        KEY_BOTTOM_BAR_HAPTICS, KEY_BOTTOM_BAR_USE_COLOR, KEY_SHOW_SWIPE_LABELS,
+        KEY_BOTTOM_BAR_HAPTICS, KEY_BOTTOM_BAR_USE_COLOR, KEY_SHOW_SWIPE_LABELS, KEY_SWIPE_CUSTOM_COLOR,
         KEY_MIUI_CLIPBOARD_HIDE_SEARCH, KEY_MIUI_CLIPBOARD_HIDE_SOURCE, KEY_MIUI_CLIPBOARD_STOCK_COLORS,
         KEY_WETYPE_CLIPBOARD_HIDE_SEARCH, KEY_WETYPE_CLIPBOARD_HIDE_SOURCE, KEY_WETYPE_CLIPBOARD_HIDE_SYSTEM_ATTACHMENTS,
     )
@@ -114,9 +145,10 @@ internal data class KeyboardSettings private constructor(
     private val flags: Set<String>,
     val swipeBindings: String,
     val swipeLabels: String,
+    val swipeTexts: String,
     val waveform: String,
 ) {
-    constructor() : this(emptyMap(), emptySet(), "", "", HapticWaveform.DEFAULT)
+    constructor() : this(emptyMap(), emptySet(), "", "", "", HapticWaveform.DEFAULT)
 
     val validWaveform: Boolean get() = HapticWaveform.parse(waveform) != null
 
@@ -136,9 +168,34 @@ internal data class KeyboardSettings private constructor(
     }
 
     fun withSwipeBinding(key: String, action: Int): KeyboardSettings {
+        require(!SwipeBindings.needsText(action))
+        return checkNotNull(withSwipeAction(key, action, ""))
+    }
+
+    fun withSwipeAction(key: String, action: Int, text: String): KeyboardSettings? {
         val active = SwipeBindings.parse(swipeBindings).toMutableMap()
         if (action == 0) active.remove(key) else active[key] = action
-        return copy(swipeBindings = SwipeBindings.encode(active))
+        val texts = SwipeBindings.texts(swipeTexts).toMutableMap()
+        if (SwipeBindings.needsText(action)) texts[key] = text else texts.remove(key)
+        return copy(swipeBindings = SwipeBindings.encode(active), swipeTexts = SwipeBindings.encodeTexts(texts) ?: return null)
+    }
+
+    fun copySwipeScheme(t9: Boolean, source: SwipeDoublePinScheme, target: SwipeDoublePinScheme): KeyboardSettings? {
+        if (source == target) return this
+        val bindings = SwipeBindings.parse(swipeBindings).toMutableMap()
+        val texts = SwipeBindings.texts(swipeTexts).toMutableMap()
+        for (stroke in SwipeStroke.entries) {
+            val from = stroke.slot(source.bindingId(t9, ""))
+            val to = stroke.slot(target.bindingId(t9, ""))
+            bindings.keys.removeAll { it.startsWith(to) }
+            texts.keys.removeAll { it.startsWith(to) }
+            for ((slot, action) in bindings.filterKeys { it.startsWith(from) }) {
+                val destination = to + slot.removePrefix(from)
+                bindings[destination] = action
+                texts[slot]?.let { texts[destination] = it }
+            }
+        }
+        return copy(swipeBindings = SwipeBindings.encode(bindings), swipeTexts = SwipeBindings.encodeTexts(texts) ?: return null)
     }
 
     fun withSwipeLabel(action: Int, label: String): KeyboardSettings {
@@ -159,6 +216,7 @@ internal data class KeyboardSettings private constructor(
         for (key in Settings.flags) editor.putBoolean(key, flag(key))
         editor.putString(Settings.KEY_SWIPE_BINDINGS, swipeBindings)
         editor.putString(Settings.KEY_SWIPE_LABELS, swipeLabels)
+        editor.putString(Settings.KEY_SWIPE_TEXTS, swipeTexts)
         editor.putString(Settings.KEY_VIBRATION_WAVEFORM, waveform)
         return editor.commit()
     }
@@ -168,6 +226,7 @@ internal data class KeyboardSettings private constructor(
         for (key in Settings.flags) put(key, flag(key))
         put(Settings.KEY_SWIPE_BINDINGS, swipeBindings)
         put(Settings.KEY_SWIPE_LABELS, swipeLabels)
+        put(Settings.KEY_SWIPE_TEXTS, swipeTexts)
         put(Settings.KEY_VIBRATION_WAVEFORM, waveform)
     }
 
@@ -186,6 +245,7 @@ internal data class KeyboardSettings private constructor(
             return result.copy(
                 swipeBindings = SwipeBindings.encode(SwipeBindings.parse(bindings)),
                 swipeLabels = SwipeBindings.encodeLabels(SwipeBindings.labels(labels)),
+                swipeTexts = preferences.getString(Settings.KEY_SWIPE_TEXTS, "").orEmpty(),
                 waveform = waveform.takeIf { HapticWaveform.parse(it) != null } ?: HapticWaveform.DEFAULT,
             )
         }
@@ -198,9 +258,12 @@ internal data class KeyboardSettings private constructor(
                 result = result.withInt(key, json.optInt(key, default))
             }
             for (key in Settings.flags) result = result.withFlag(key, json.optBoolean(key, false))
-            val bindings = json.optString(Settings.KEY_SWIPE_BINDINGS)
+            val bindings = SwipeBindings.parse(json.optString(Settings.KEY_SWIPE_BINDINGS))
+            val texts = SwipeBindings.texts(json.optString(Settings.KEY_SWIPE_TEXTS))
+            require(texts.keys == bindings.filterValues(SwipeBindings::needsText).keys)
             return result.copy(
-                swipeBindings = SwipeBindings.encode(SwipeBindings.parse(bindings)),
+                swipeBindings = SwipeBindings.encode(bindings),
+                swipeTexts = requireNotNull(SwipeBindings.encodeTexts(texts)),
                 swipeLabels = SwipeBindings.encodeLabels(SwipeBindings.labels(json.optString(Settings.KEY_SWIPE_LABELS))),
                 waveform = json.optString(Settings.KEY_VIBRATION_WAVEFORM, HapticWaveform.DEFAULT).take(HapticWaveform.MAX_LENGTH),
             )

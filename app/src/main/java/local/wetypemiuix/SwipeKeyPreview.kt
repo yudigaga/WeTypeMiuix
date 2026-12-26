@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,6 +101,7 @@ internal data class SwipePreviewKey(val id: String, val glyph: String, val name:
 @Composable
 internal fun SwipeKeyPreview(
     layout: SwipePreviewLayout,
+    stroke: SwipeStroke,
     selectedKey: String?,
     bindings: Map<String, Int>,
     customLabels: Map<Int, String>,
@@ -108,13 +110,13 @@ internal fun SwipeKeyPreview(
     modifier: Modifier = Modifier,
     scheme: SwipeDoublePinScheme? = null,
 ) {
-    val rows = layout.gestureRows(scheme)
+    val rows = remember(layout, scheme) { layout.gestureRows(scheme) }
     val gap = Arrangement.spacedBy(4.dp)
     val keyRow: @Composable (List<SwipePreviewKey>, Float) -> Unit = { keys, inset ->
             Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = gap) {
                 if (inset > 0f) Spacer(Modifier.weight(inset))
                 for (key in keys) {
-                    val action = bindings[key.id]
+                    val action = bindings[stroke.slot(key.id)]
                     val actionName = action?.let(actionNames::getOrNull)
                     val caption = action?.let { customLabels[it] ?: SwipeBindings.defaultLabels[it] }
                     val description = if (actionName != null) stringResource(R.string.swipe_key_bound, key.name, actionName)

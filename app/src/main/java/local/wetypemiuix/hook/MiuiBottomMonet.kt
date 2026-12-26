@@ -54,14 +54,14 @@ internal fun XposedInterface.installMiuiBottomMonet(
         val configurationChanged = service.getDeclaredMethod("onConfigurationChanged", Configuration::class.java)
 
         fun colors(): MiuiBottomMonetColors? {
-            if (!preferences.usesKeyboardMonet() || mec.getBoolean(null)) return null
+            if (!preferences.usesKeyboardMonet(assets) || mec.getBoolean(null)) return null
             val currentHelper = helper.get(null) ?: return null
             if (!service.isInstance(inputService.get(currentHelper))) return null
             val view = root.get(null) as? View ?: return null
             if (left.get(null) == null || right.get(null) == null) return null
             val resources = view.resources
             return miuiBottomMonetColors(skin.night(resources, skin.theme()), stockIcon.getInt(null), stockPressedIcon.getInt(null)) {
-                assets.color(resources, it)
+                assets.color(it)
             }
         }
 

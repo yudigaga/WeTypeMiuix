@@ -36,7 +36,7 @@ import local.wetypemiuix.MiuiClipboardCategory
 import local.wetypemiuix.MiuiClipboardSearchQuery
 import local.wetypemiuix.MiuiClipboardSource
 import local.wetypemiuix.Settings
-import local.wetypemiuix.miuiClipboardFileNames
+import local.wetypemiuix.miuiClipboardFiles
 
 private const val CLIPBOARD_PACKAGE = "com.miui.inputmethod"
 private val installedPopupClasses = ConcurrentHashMap.newKeySet<Class<*>>()
@@ -77,9 +77,9 @@ internal fun XposedInterface.installMiuiClipboardFilters(
                 val adapter = binding.adapter.get(popup)
                 if (bar != null && bar.orientation == LinearLayout.HORIZONTAL && phrase.parent === bar && adapter != null) {
                     val ime = binding.service.get(popup) as InputMethodService
-                    val palette = if (preferences.usesKeyboardMonet() && !preferences.getBoolean(Settings.KEY_MIUI_CLIPBOARD_STOCK_COLORS, false)) {
+                    val palette = if (preferences.usesKeyboardMonet(monetAssets) && !preferences.getBoolean(Settings.KEY_MIUI_CLIPBOARD_STOCK_COLORS, false)) {
                         monetAssets.refreshPalette()
-                        miuiClipboardMonetPalette(bar.context.isNightUi()) { role -> monetAssets.color(bar.resources, role) }
+                        miuiClipboardMonetPalette(bar.context.isNightUi()) { role -> monetAssets.color(role) }
                     } else null
                     val panel = FilteredClipboardPanel(
                         popup, adapter, ime.applicationContext, binding, tabs, palette, phraseSources,
@@ -165,12 +165,12 @@ internal fun XposedInterface.installMiuiClipboardFilters(
                 if (index < 0 || clipboardIdentityIndex(binding.phrase.source(adapter), item) < 0) return@intercept null
                 return@intercept chain.proceed(arrayOf(view, index))
             }
-            if (!panel.isProjected) return@intercept chain.proceed()
+            if (!panel.isProjected && !panel.isBatchDelete(view)) return@intercept chain.proceed()
             if (!view.isClipboardRowAction()) return@intercept chain.proceed()
             val visiblePosition = chain.getArg(1) as Int
             val item = panel.boundItems[view] ?: return@intercept null
             // Ignore stale holders when an incoming clip or a tab change has moved the row.
-            if (panel.rows.getOrNull(visiblePosition) !== item) return@intercept null
+            if (!panel.isBatchDelete(view) && panel.rows.getOrNull(visiblePosition) !== item) return@intercept null
             val sourceIndex = clipboardIdentityIndex(binding.currentList.get(popup) as? List<*>, item)
             val adapter = binding.adapter.get(popup) ?: return@intercept null
             if (sourceIndex < 0 || clipboardIdentityIndex(binding.source(adapter), item) < 0) return@intercept null
@@ -183,9 +183,14 @@ internal fun XposedInterface.installMiuiClipboardFilters(
         }
         intercept(binding.removeItem) { chain ->
             val adapter = chain.thisObject ?: return@intercept chain.proceed()
-            val item = adapters[adapter]?.get()?.clickedItem ?: return@intercept chain.proceed()
+            val panel = adapters[adapter]?.get() ?: return@intercept chain.proceed()
+            val item = panel.clickedItem ?: binding.source(adapter).toTypedArray().getOrNull(chain.getArg(0) as Int)
+                ?: return@intercept chain.proceed()
             val position = clipboardIdentityIndex(binding.source(adapter), item)
-            if (position >= 0) chain.proceed(arrayOf(position)) else null
+            if (position < 0) return@intercept null
+            val result = chain.proceed(arrayOf(position))
+            if (clipboardIdentityIndex(binding.source(adapter), item) < 0) panel.forget(item)
+            result
         }
 
         // Xiaomi writes the adapter's full list back on deletion and mutates it on incoming clips.
@@ -274,7 +279,8 @@ private class ClipboardPanelBinding(popup: Class<*>) {
     private val holder = Class.forName("${adapterClass.name}\$ViewHolder", false, adapterClass.classLoader)
     private val typeLayout = holder.field("typeLayout")
     private val itemLayout = holder.field("itemLayout")
-    val rowActions = listOf(itemLayout, typeLayout, holder.field("deleteButton"))
+    val deleteButton = holder.field("deleteButton")
+    val rowActions = listOf(itemLayout, typeLayout, deleteButton)
     private val topText = holder.field("textItemTop")
     private val bottomText = holder.field("textItemBottom")
     private val sourceStrip = holder.field("acrossDevicesTipLayout")
@@ -296,6 +302,8 @@ private class ClipboardPanelBinding(popup: Class<*>) {
     private val model = Class.forName("$CLIPBOARD_PACKAGE.ClipboardContentModel", false, popup.classLoader)
     private val getType = model.method("getType")
     private val getContent = model.method("getContent")
+    private val time = model.method("getTime")
+    private val device = model.method("getDeviceId")
     private val isAcrossDevices = model.method("isAcrossDevices")
     private val firstText = Class.forName("$CLIPBOARD_PACKAGE.MiuiClipboardManager", false, popup.classLoader)
         .method("getFirstTextInClipData", model)
@@ -305,6 +313,21 @@ private class ClipboardPanelBinding(popup: Class<*>) {
     fun content(item: Any): String? = getContent.invoke(item) as? String
 
     fun origin(item: Any): MiuiClipboardSource? = if (isAcrossDevices.invoke(item) == true) null else clipboardAppSource(item)
+
+    fun timestamp(item: Any) = time.invoke(item) as Long
+
+    fun entry(item: Any, content: String?): ClipboardEntry {
+        val category = MiuiClipboardCategory.fromViewType(viewType(item))
+        val textual = category == MiuiClipboardCategory.Text || category == MiuiClipboardCategory.Link
+        val files = if (textual) emptyList() else miuiClipboardFiles(content)
+        val title = when {
+            textual -> (firstText.invoke(null, item) as? String).orEmpty()
+            files.size > 1 -> "${files.first().name} 等 ${files.size} 项"
+            else -> files.firstOrNull()?.name ?: category.label
+        }
+        return ClipboardEntry(item, category, title, timestamp(item), origin(item),
+            (device.invoke(item) as? String).orEmpty(), files, synced = isAcrossDevices.invoke(item) == true)
+    }
 
     fun bindSavePhraseAction(holder: Any, item: Any, onSave: (String) -> Unit) {
         val row = itemLayout.get(holder) as View
@@ -442,11 +465,13 @@ private class FilteredClipboardPanel(
     private var phraseCategory: MiuiClipboardCategory? = null
     private var query: MiuiClipboardSearchQuery? = null
     private var searching = false
-    private val names = IdentityHashMap<Any, Pair<String?, List<String>>>()
+    private val entries = IdentityHashMap<Any, Pair<String?, ClipboardEntry>>()
+    private val marks = ClipboardMarks(sourceContext.getSharedPreferences("wetypemiuix_system_marks", Context.MODE_PRIVATE))
+    private var deleteAction: View? = null
     private var overrideEmpty = false
     private var phraseOverrideEmpty = false
     private var headerPage: (() -> Unit)? = null
-    val isProjected: Boolean get() = if (searching && !showingPhrases) query != null else category != null
+    val isProjected: Boolean get() = marks.projects || if (searching && !showingPhrases) query != null else category != null
     val isPhraseProjected: Boolean get() = if (searching && showingPhrases) query != null else phraseCategory != null
 
     private fun phraseAdapter() = popupRef.get()?.let { binding.phrase.adapter.get(it) }
@@ -470,6 +495,41 @@ private class FilteredClipboardPanel(
         for (field in binding.rowActions) {
             val action = field.get(holder) as? View ?: continue
             if (item == null) boundItems.remove(action) else boundItems[action] = item
+            if (item != null && field == binding.deleteButton && deleteAction == null) {
+                deleteAction = View(action.context).apply { id = action.id }
+            }
+        }
+    }
+
+    private fun entry(item: Any): ClipboardEntry {
+        val content = binding.content(item)
+        return entries[item]?.takeIf { (stored, row) ->
+            stored === content && row.timestamp == binding.timestamp(item) && row.source == binding.origin(item)
+        }?.second
+            ?: binding.entry(item, content).also { entries[item] = content to it }
+    }
+
+    fun forget(item: Any) {
+        entries.remove(item)?.second?.let { marks.deleted(listOf(it)) }
+    }
+
+    fun isBatchDelete(view: View): Boolean = view === deleteAction
+
+    private fun delete(row: ClipboardEntry): Boolean {
+        val popup = popupRef.get()?.takeIf { it.isShowing && !showingPhrases } ?: return false
+        val adapter = adapterRef.get() ?: return false
+        val button = deleteAction?.takeIf { it.clipboardRowAction() == "delete_button" } ?: return false
+        val item = row.record
+        if (clipboardIdentityIndex(binding.source(adapter), item) < 0 || entry(item).key != row.key) return false
+        // The ROM click path resolves the action by its view ID and writes the full native list.
+        return removeClipboardEntry(row, { (binding.currentList.get(popup) as? List<*>).orEmpty() }) { sourceIndex ->
+            boundItems[button] = item
+            try {
+                binding.onItemClick.invoke(popup, button, sourceIndex)
+            } finally {
+                boundItems.remove(button)
+            }
+            clipboardIdentityIndex(binding.source(adapter), item) < 0
         }
     }
 
@@ -478,18 +538,9 @@ private class FilteredClipboardPanel(
         val source = binding.source(adapter)
         val clipboardSearch = searching && !showingPhrases
         val search = query.takeIf { clipboardSearch }
-        rows = when {
-            search != null -> source.toTypedArray().filterNotNull().filter { item ->
-                if (search.matchesSource(binding.origin(item))) {
-                    true
-                } else {
-                    val content = binding.content(item)
-                    val cached = names[item]?.takeIf { it.first === content }?.second
-                        ?: miuiClipboardFileNames(content).also { names[item] = content to it }
-                    cached.any(search::matches)
-                }
-            }
-            else -> projectClipboardRows(source, if (clipboardSearch) null else category, binding::viewType)
+        val base = projectClipboardRows(source, if (clipboardSearch) null else category, binding::viewType)
+        rows = if (search == null && !marks.projects) base else {
+            marks.project(base.map(::entry)).filter { search == null || it.matches(search) }.map { it.record }
         }
         val popup = popupRef.get() ?: return
         val clipboard = binding.clipboardTitle.get(popup) as TextView
@@ -559,7 +610,6 @@ private class FilteredClipboardPanel(
         palette?.let { bar.backgroundTintList = ColorStateList.valueOf(it.control) }
         val clipboardFilters = installTabs(bar, clipboard, phrase, categories, { category }) { filter ->
             category = filter
-            names.clear()
             adapterRef.get()?.let { adapter ->
                 binding.closeRows.invoke(adapter)
                 binding.notifyChanged.invoke(adapter)
@@ -597,6 +647,15 @@ private class FilteredClipboardPanel(
         clear.setOnClickListener { (popup as View.OnClickListener).onClick(actionRow) }
         actionRow.addView(switchPage, LinearLayout.LayoutParams(iconSize, iconSize))
         if (search != null) actionRow.addView(search, LinearLayout.LayoutParams(iconSize, iconSize))
+        val manage = clipboardManageButton(ime, palette?.accent ?: titleColor, true, marks,
+            all = { adapterRef.get()?.let { binding.source(it).toTypedArray().filterNotNull().map(::entry) }.orEmpty() },
+            visible = { refresh(); rows.map(::entry) },
+            remove = ::delete,
+        ) {
+            adapterRef.get()?.let { binding.notifyChanged.invoke(it) }
+            headerPage?.invoke()
+        }
+        actionRow.addView(manage, LinearLayout.LayoutParams(title.dp(42), iconSize))
         actionRow.addView(clear, LinearLayout.LayoutParams(clearParams.width, clearParams.height))
         clearParams.width = ViewGroup.LayoutParams.WRAP_CONTENT
         clearParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
@@ -607,6 +666,8 @@ private class FilteredClipboardPanel(
             val isClipboard = clipboard.isSelected
             clipboardFilters.visibility = if (isClipboard) View.VISIBLE else View.GONE
             phraseFilters.visibility = if (isClipboard) View.GONE else View.VISIBLE
+            manage.visibility = if (isClipboard && !searching) View.VISIBLE else View.GONE
+            clear.visibility = if (isClipboard && marks.filtered) View.GONE else View.VISIBLE
             if (!searching) search?.contentDescription = if (isClipboard) "搜索剪贴板" else "搜索常用语"
             switchPage.showPhrasesTarget(isClipboard)
         }
@@ -638,7 +699,7 @@ private class FilteredClipboardPanel(
 
         val input = controller.createEditor(ime).apply {
             id = View.generateViewId()
-            hint = "搜索文件名或应用"
+            hint = "搜索正文、文件名或应用"
             setTextColor(palette?.text ?: titleColor)
             palette?.let {
                 setHintTextColor(it.secondaryText)
@@ -672,11 +733,12 @@ private class FilteredClipboardPanel(
                 search.contentDescription = if (showingPhrases) "搜索常用语" else "搜索剪贴板"
                 margins.bottomMargin = bottomMargin
                 container.layoutParams = margins
-                names.clear()
+                headerPage?.invoke()
                 applyQuery("")
             }
             searching = true
-            input.hint = if (showingPhrases) "搜索常用语或应用" else "搜索文件名或应用"
+            headerPage?.invoke()
+            input.hint = if (showingPhrases) "搜索常用语或应用" else "搜索正文、文件名或应用"
             bar.visibility = View.GONE
             input.visibility = View.VISIBLE
             search.showClose(true)
@@ -757,12 +819,14 @@ internal fun projectClipboardRows(
 internal fun clipboardIdentityIndex(source: List<*>?, item: Any?): Int =
     if (item == null) -1 else source?.toTypedArray()?.indexOfFirst { it === item } ?: -1
 
+private fun View.clipboardRowAction(): String? = try {
+    resources.getResourceEntryName(id)
+} catch (_: Resources.NotFoundException) {
+    null
+}
+
 private fun View.isClipboardRowAction(): Boolean {
-    val name = try {
-        resources.getResourceEntryName(id)
-    } catch (_: Resources.NotFoundException) {
-        return false
-    }
+    val name = clipboardRowAction()
     return name == "clipboard_item_layout" || name == "clipboard_type_layout" || name == "delete_button"
 }
 

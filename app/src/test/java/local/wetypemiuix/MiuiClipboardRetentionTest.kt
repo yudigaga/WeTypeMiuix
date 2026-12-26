@@ -108,6 +108,41 @@ class MiuiClipboardRetentionTest {
     }
 
     @Test
+    fun customLimitAppliesToSuccessiveWritesAndSyncAfterReload() {
+        val hooks = linkedMapOf<Executable, XposedInterface.Hooker>()
+        val framework = framework(hooks)
+        val method = RetentionWriter::class.java.getDeclaredMethod(
+            "write", Any::class.java, Any::class.java, Any::class.java, String::class.java,
+        )
+        var limit = 40
+        framework.installClipboardRetentionWriteHook(method, capacity = { limit })
+        var history = "[]"
+        for (time in 1..81) {
+            val args = listOf(null, null, ClipboardContentModel("text-$time", time.toLong()), history)
+            val chain = proxy<XposedInterface.Chain> { name, arguments ->
+                when (name) {
+                    "getArg" -> args[arguments.single() as Int]
+                    else -> error(name)
+                }
+            }
+            history = hooks.getValue(method).intercept(chain) as String
+        }
+        assertEquals(40, JSONArray(history).length())
+        assertEquals("text-42", JSONArray(history).getJSONObject(39).getString("content"))
+        hooks.clear()
+        framework(hooks).installClipboardBatchRetentionHook(requireNotNull(MiuiClipboardManager::class.java.classLoader)) { limit }
+        limit = 20
+        val batch = runBatchMerge(hooks, "tablet", true, listOf(ClipboardContentModel("tablet", 82)), history)
+        assertEquals(20, batch.length())
+        assertEquals("text-63", batch.getJSONObject(19).getString("content"))
+        limit = 500
+        val many = (83L..600L).map { ClipboardContentModel("tablet-$it", it) }
+        val reloaded = runBatchMerge(hooks, "tablet", true, many, batch.toString())
+        assertEquals(500, reloaded.length())
+        assertEquals("tablet-600", reloaded.getJSONObject(0).getString("content"))
+    }
+
+    @Test
     fun syncingAnotherDeviceDoesNotTrimExistingHistoryToTwenty() {
         val hooks = linkedMapOf<Executable, XposedInterface.Hooker>()
         framework(hooks).installClipboardBatchRetentionHook(requireNotNull(MiuiClipboardManager::class.java.classLoader))

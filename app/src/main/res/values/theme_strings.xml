@@ -1,0 +1,24 @@
+<resources>
+    <string name="separate_dark">分别设置浅色和深色</string>
+    <string name="separate_dark_hint">随系统模式切换。首次开启时，深色会沿用当前外观。关闭后两种模式共用浅色设置。</string>
+    <string name="edit_appearance">正在编辑</string>
+    <string-array name="appearance_modes">
+        <item>浅色</item>
+        <item>深色</item>
+    </string-array>
+    <string name="appearance_presets">配色与按键样式预设</string>
+    <string-array name="appearance_presets">
+        <item>原版</item>
+        <item>青绿</item>
+        <item>雾蓝</item>
+        <item>Monet</item>
+    </string-array>
+    <string name="keyboard_height_scale">键盘高度</string>
+    <string name="keyboard_height_hint">在微信输入法可调范围内缩放停靠键盘。悬浮、单手、大屏和原生调节时沿用原版高度。</string>
+    <string name="key_gap">按键额外间距</string>
+    <string name="key_gap_hint">只缩小键帽背景，保留原有点击范围。</string>
+    <string name="key_shadow_scale">按键阴影浓度</string>
+    <string name="key_press_scale">按压缩小幅度</string>
+    <string name="key_press_hint">设为 0 可关闭缩放动画。</string>
+    <string name="appearance_try_keys">轻触预览按键，试用按压动画和当前触感设置。</string>
+</resources>

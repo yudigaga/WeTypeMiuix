@@ -33,7 +33,6 @@ import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import java.util.concurrent.Executors
 import local.wetypemiuix.MiuiClipboardCategory
-import local.wetypemiuix.MiuiClipboardSearchQuery
 import local.wetypemiuix.MiuiClipboardSource
 import local.wetypemiuix.Settings
 
@@ -42,13 +41,13 @@ private val link = Regex("(?:https?://|www\\.)\\S+", RegexOption.IGNORE_CASE)
 
 internal fun XposedInterface.installWeTypeClipboardPanel(
     loader: ClassLoader,
-    ime: InputMethodService,
+    currentService: () -> InputMethodService?,
     preferences: SharedPreferences,
     panels: NativePanels,
     search: MiuiClipboardInlineSearch,
     origins: WeTypeClipboardSource,
     files: () -> WeTypeClipboardFiles?,
-) {
+): Boolean {
     val hooks = mutableListOf<XposedInterface.HookHandle>()
     try {
         val binding = WeTypeHistoryBinding(loader)
@@ -66,6 +65,7 @@ internal fun XposedInterface.installWeTypeClipboardPanel(
 
         intercept(binding.create) { chain ->
             val result = chain.proceed()
+            val ime = currentService() ?: return@intercept result
             val page = chain.thisObject!!
             if (byPage[page]?.get() != null) return@intercept result
             val scroll = binding.scroll.invoke(page) as? View ?: return@intercept result
@@ -98,7 +98,7 @@ internal fun XposedInterface.installWeTypeClipboardPanel(
             panel.setOriginal(original.filterNotNull())
             val visible = panel.projected()
             panel.showEmpty(visible.isEmpty())
-            chain.proceed(arrayOf(visible.map(WeTypeHistoryRow::record)))
+            chain.proceed(arrayOf(visible.map(ClipboardEntry::record)))
         }
         intercept(binding.loadRows) { chain ->
             val result = chain.proceed()
@@ -116,9 +116,13 @@ internal fun XposedInterface.installWeTypeClipboardPanel(
         intercept(binding.delete) { chain ->
             val record = chain.getArg(1) ?: return@intercept chain.proceed()
             if (synthetic.containsKey(record)) return@intercept false
+            val panel = byScroll[chain.thisObject]?.get() ?: return@intercept chain.proceed()
+            if (panel.nativeRows().getOrNull(chain.getArg(0) as Int) !== record) return@intercept false
             val result = chain.proceed()
-            if (result == true) byScroll[chain.thisObject]?.get()?.removeOriginal(record)
-            result
+            // The host also returns true after a failed removal.
+            val removed = result == true && clipboardIdentityIndex(panel.nativeRows(), record) < 0
+            if (removed) panel.removeOriginal(record)
+            removed
         }
         intercept(binding.copy) { chain ->
             val record = chain.getArg(0) ?: return@intercept chain.proceed()
@@ -167,6 +171,7 @@ internal fun XposedInterface.installWeTypeClipboardPanel(
         deoptimize(binding.loadRows)
         deoptimize(binding.rebuildAdapter)
         moduleLog(preferences, Log.INFO, "Installed WeType clipboard panel filters, sources and search")
+        return true
     } catch (error: ReflectiveOperationException) {
         hooks.asReversed().forEach { it.unhook() }
         moduleLog(preferences, Log.WARN, "WeType clipboard panel interfaces were not found", error)
@@ -174,6 +179,7 @@ internal fun XposedInterface.installWeTypeClipboardPanel(
         hooks.asReversed().forEach { it.unhook() }
         moduleLog(preferences, Log.WARN, "WeType clipboard panel hooks could not be installed", error)
     }
+    return false
 }
 
 private class WeTypeHistoryBinding(loader: ClassLoader) {
@@ -194,6 +200,7 @@ private class WeTypeHistoryBinding(loader: ClassLoader) {
     val showNativeEmpty = page.method("c1", bool)
     val scroll = page.method("getClipboardListContainerRv")
     val setList = list.method("setList", List::class.java)
+    val nativeRows = list.field("n")
     val refresh = list.method("t")
     val rebuildAdapter = adapter.method("y")
     private val loadRowsClass = loader.loadClass("$HLD.keyboard.S15CustomPhraseAndClipboardKeyboard\$i\$a")
@@ -216,6 +223,7 @@ private class WeTypeHistoryBinding(loader: ClassLoader) {
     val keys = holder.field("g")
     private val getContent = model.method("a")
     private val getTime = model.method("c")
+    private val getId = model.method("f")
     private val constructor = model.getConstructor()
     private val setContent = model.method("s", String::class.java)
     private val setTime = model.method("u", time)
@@ -223,22 +231,11 @@ private class WeTypeHistoryBinding(loader: ClassLoader) {
     fun isClipboardEnabled() = enabled.invoke(enabledManager.get(null)) == true
     fun content(record: Any) = getContent.invoke(record) as String
     fun timestamp(record: Any) = getTime.invoke(record) as Long
+    fun identity(record: Any) = (getId.invoke(record) as Long).toString()
     fun newAttachment(attachment: WeTypeClipboardAttachment): Any = constructor.newInstance().also {
         setContent.invoke(it, attachment.title)
         setTime.invoke(it, attachment.timestamp)
     }
-}
-
-private data class WeTypeHistoryRow(
-    val record: Any,
-    val category: MiuiClipboardCategory,
-    val title: String,
-    val timestamp: Long,
-    val source: MiuiClipboardSource?,
-    val attachment: WeTypeClipboardAttachment? = null,
-) {
-    fun matches(query: MiuiClipboardSearchQuery): Boolean = query.matchesSource(source) ||
-        query.matches(title) || attachment?.names?.any(query::matches) == true
 }
 
 private class WeTypeHistoryPanel(
@@ -266,7 +263,11 @@ private class WeTypeHistoryPanel(
     }
     private var category: MiuiClipboardCategory? = null
     private var original: List<Any> = emptyList()
-    private var attachments: List<WeTypeHistoryRow> = emptyList()
+    private var texts: List<ClipboardEntry> = emptyList()
+    private var attachments: List<ClipboardEntry> = emptyList()
+    private val marks = ClipboardMarks(ime.getSharedPreferences("wetypemiuix_wetype_marks", Context.MODE_PRIVATE))
+    private var updateSearch: (() -> Unit)? = null
+    private var loading = false
     private var active = false
     private var generation = 0
     private var displayedMask = -1
@@ -307,49 +308,84 @@ private class WeTypeHistoryPanel(
             searchButton.setOnClickListener { openSearch() }
             toolbar.addView(searchButton, LinearLayout.LayoutParams(toolbar.dp(38), ViewGroup.LayoutParams.MATCH_PARENT))
         }
+        val manage = clipboardManageButton(ime, tabs.first().currentTextColor, false, marks, ::all, ::projected, ::delete, ::refresh)
+        toolbar.addView(manage, LinearLayout.LayoutParams(toolbar.dp(42), ViewGroup.LayoutParams.MATCH_PARENT))
         updateTabs()
     }
 
-    fun setOriginal(value: List<Any>) { original = value }
-    fun removeOriginal(record: Any) { original = original.filterNot { it === record } }
+    fun setOriginal(value: List<Any>) {
+        original = value
+        texts = value.map { record ->
+            val content = binding.content(record)
+            ClipboardEntry(record, if (link.containsMatchIn(content)) MiuiClipboardCategory.Link else MiuiClipboardCategory.Text,
+                content, binding.timestamp(record), origins.get(record), binding.identity(record))
+        }
+        updateSearch?.invoke()
+    }
+
+    fun nativeRows() = binding.nativeRows.get(scroll) as List<*>
+
+    fun removeOriginal(record: Any) {
+        texts.firstOrNull { it.record === record }?.let { marks.deleted(listOf(it)) }
+        original = original.filterNot { it === record }
+        texts = texts.filterNot { it.record === record }
+        updateSearch?.invoke()
+    }
+
+    private fun delete(row: ClipboardEntry): Boolean {
+        if (!active || row.attachment != null || texts.none { it.record === row.record && it.key == row.key }) return false
+        return removeClipboardEntry(row, ::nativeRows) { index -> binding.delete.invoke(scroll, index, row.record) == true }
+    }
+
     fun showEmpty(isEmpty: Boolean) {
-        empty.text = category?.let { "暂无${it.label}" } ?: "剪贴板暂无内容"
+        empty.text = when {
+            loading -> "正在读取剪贴板"
+            marks.filtered -> "没有匹配的条目"
+            else -> category?.let { "暂无${it.label}" } ?: "剪贴板暂无内容"
+        }
         empty.visibility = if (isEmpty) View.VISIBLE else View.GONE
     }
 
     fun select(show: Boolean) {
         active = show
         container.visibility = if (show) View.VISIBLE else View.GONE
-        val revision = ++generation
         if (!show) return
+        val revision = ++generation
         original = emptyList()
+        texts = emptyList()
         attachments = emptyList()
+        loading = false
         scroll.visibility = View.GONE
         updateToolbar()
         showEmpty(true)
         if (preferences.getBoolean(Settings.KEY_WETYPE_CLIPBOARD_HIDE_SYSTEM_ATTACHMENTS, false)) return
         val bridge = files() ?: return
+        loading = true
+        showEmpty(true)
         worker.execute {
             val entries = bridge.load(ime)
             main.post {
-                if (!active || generation != revision) return@post
+                // Switching to the typing keyboard hides this page while its search popup remains active.
+                if ((!active && updateSearch == null) || generation != revision) return@post
+                loading = false
                 attachments = entries.map { entry ->
                     val record = binding.newAttachment(entry)
                     synthetic[record] = entry
-                    WeTypeHistoryRow(record, entry.category, entry.title, entry.timestamp, entry.source, entry)
+                    ClipboardEntry(record, entry.category, entry.title, entry.timestamp, entry.source,
+                        "miui:" + entry.names.joinToString("\u0000") + entry.preview.uri, attachment = entry)
                 }
-                if (attachments.isNotEmpty()) refresh()
+                if (active && attachments.isNotEmpty()) refresh()
+                else {
+                    updateSearch?.invoke()
+                    if (active) showEmpty(projected().isEmpty())
+                }
             }
         }
     }
 
-    private fun all(): List<WeTypeHistoryRow> = (original.map { record ->
-        val content = binding.content(record)
-        WeTypeHistoryRow(record, if (link.containsMatchIn(content)) MiuiClipboardCategory.Link else MiuiClipboardCategory.Text,
-            content, binding.timestamp(record), origins.get(record))
-    } + attachments).sortedByDescending(WeTypeHistoryRow::timestamp)
+    private fun all() = (texts + attachments).sortedByDescending(ClipboardEntry::timestamp)
 
-    fun projected() = all().filter { category == null || category == it.category }
+    fun projected() = marks.project(all().filter { category == null || category == it.category })
 
     private fun refresh() {
         binding.setList.invoke(scroll, original)
@@ -379,6 +415,8 @@ private class WeTypeHistoryPanel(
     private fun openSearch() {
         val showSource = !preferences.getBoolean(Settings.KEY_WETYPE_CLIPBOARD_HIDE_SOURCE, false)
         val anchor = ime.window?.window?.decorView ?: return
+        val target = ime.currentInputConnection ?: return
+        val revision = generation
         val content = LinearLayout(ime).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(10), dp(4), dp(10), dp(4))
@@ -400,15 +438,15 @@ private class WeTypeHistoryPanel(
         }
         val list = ListView(ime)
         val popup = PopupWindow(content, ViewGroup.LayoutParams.MATCH_PARENT, content.dp(200), false)
-        val rows = all()
-        var visible = rows
+        val rows = ClipboardResults().apply { replace(marks.project(all())) }
         val adapter = object : BaseAdapter() {
-            override fun getCount() = visible.size
-            override fun getItem(position: Int) = visible[position]
+            override fun getCount() = rows.visible.size
+            override fun getItem(position: Int) = rows.visible[position]
             override fun getItemId(position: Int) = position.toLong()
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val item = getItem(position)
                 val line = LinearLayout(parent.context).apply {
+                    tag = item
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(8), dp(5), dp(8), dp(5))
                 }
@@ -427,8 +465,7 @@ private class WeTypeHistoryPanel(
         results.addView(noResults, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         list.emptyView = noResults
         input.doAfterTextChanged { value ->
-            val query = MiuiClipboardSearchQuery(value?.toString().orEmpty())
-            visible = if (query.isEmpty) rows else rows.filter { it.matches(query) }
+            rows.search(value?.toString().orEmpty())
             adapter.notifyDataSetChanged()
         }
         typing.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
@@ -440,21 +477,40 @@ private class WeTypeHistoryPanel(
         typing.addView(closeButton, LinearLayout.LayoutParams(content.dp(38), ViewGroup.LayoutParams.MATCH_PARENT))
         content.addView(typing, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, content.dp(40)))
         content.addView(results, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        list.setOnItemClickListener { _, _, position, _ ->
-            val selected = visible.getOrNull(position) ?: return@setOnItemClickListener
+        list.setOnItemClickListener { _, view, position, _ ->
+            val selected = rows.visible.getOrNull(position) ?: return@setOnItemClickListener
+            if (view.tag !== selected || revision != generation || ime.currentInputConnection !== target) return@setOnItemClickListener
             popup.dismiss()
+            if (ime.currentInputConnection !== target) return@setOnItemClickListener
             if (selected.attachment != null) pasteAttachment(selected.attachment)
             else binding.copy.invoke(scroll, selected.record, position)
         }
-        popup.setOnDismissListener { controller.finish(popup, dismissing = true) }
-        if (!panels.openTypingKeyboard(ime)) return
+        fun update() {
+            if (generation != revision) return
+            rows.replace(marks.project(all()))
+            noResults.text = if (loading) "正在读取剪贴板" else "没有匹配的条目"
+            adapter.notifyDataSetChanged()
+        }
+        val listener = ::update
+        updateSearch = listener
+        update()
+        fun stopUpdating() {
+            if (updateSearch === listener) updateSearch = null
+        }
+        popup.setOnDismissListener {
+            stopUpdating()
+            controller.finish(popup, dismissing = true)
+        }
+        if (!panels.openTypingKeyboard(ime)) return stopUpdating()
         anchor.post {
-            if (!anchor.isAttachedToWindow || !ime.isInputViewShown) return@post
+            if (!anchor.isAttachedToWindow || !ime.isInputViewShown || ime.currentInputConnection !== target ||
+                generation != revision || updateSearch !== listener
+            ) return@post stopUpdating()
             popup.showAtLocation(anchor, Gravity.BOTTOM, 0, 0)
             content.post {
-                if (!controller.start(popup, ime, input) {} && popup.isShowing) {
+                if ((ime.currentInputConnection !== target || !controller.start(popup, ime, input) {}) && popup.isShowing) {
                     popup.dismiss()
-                    panels.openClipboard(ime)
+                    if (ime.currentInputConnection === target) panels.openClipboard(ime)
                 }
             }
         }
@@ -528,7 +584,9 @@ private fun WeTypeClipboardAttachment.details(context: Context): String {
 
 private class WeTypeAttachmentThumbnails(private val main: Handler) {
     private val worker = Executors.newSingleThreadExecutor()
-    private val cache = LruCache<WeTypeAttachmentPreview, Bitmap>(48)
+    private val cache = object : LruCache<WeTypeAttachmentPreview, Bitmap>(6 * 1024 * 1024) {
+        override fun sizeOf(key: WeTypeAttachmentPreview, value: Bitmap) = value.allocationByteCount
+    }
     private val loading = mutableMapOf<WeTypeAttachmentPreview, MutableList<(Bitmap?) -> Unit>>()
 
     fun get(context: Context, preview: WeTypeAttachmentPreview, apply: (Bitmap?) -> Unit) {

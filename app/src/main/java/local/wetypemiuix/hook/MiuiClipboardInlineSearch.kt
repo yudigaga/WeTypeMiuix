@@ -40,6 +40,8 @@ internal class MiuiClipboardInlineSearch(service: Class<*>) {
     @Volatile private var active: Active? = null
     private var switching = false
 
+    fun isEditing(): Boolean = active != null
+
     fun install(intercept: (Executable, XposedInterface.Hooker) -> Unit) {
         intercept(routeConnection) { chain ->
             active?.takeIf { it.ime === chain.thisObject }?.connection ?: chain.proceed()

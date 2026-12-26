@@ -13,6 +13,7 @@ import java.util.WeakHashMap
 import kotlin.math.roundToInt
 import local.wetypemiuix.KeyPalette
 import local.wetypemiuix.Settings
+import local.wetypemiuix.appearanceKey
 import local.wetypemiuix.keyboardPalette
 
 internal fun XposedInterface.installAppearanceHooks(
@@ -20,7 +21,15 @@ internal fun XposedInterface.installAppearanceHooks(
     preferences: SharedPreferences,
     context: InputMethodService,
     monetAssets: HostMonetAssets,
-) {
+): Boolean {
+    val app = context.applicationContext
+    val appearance = ActiveAppearance(preferences, app)
+    installAppearanceHook(preferences, "keyboard height") {
+        installKeyboardHeight(loader, appearance)
+    }
+    installAppearanceHook(preferences, "key spacing and press animation") {
+        installKeyRendering(loader, appearance)
+    }
     installAppearanceHook(preferences, "key corners") {
         val key = Class.forName("$HOST.keyboard.selfdraw.j", false, loader)
         val metrics = Class.forName("$HOST.utils.l1", false, loader)
@@ -28,7 +37,7 @@ internal fun XposedInterface.installAppearanceHooks(
         val scaleRadius = metrics.getDeclaredMethod("y1", Int::class.javaPrimitiveType)
         val setRadius = key.getDeclaredMethod("x0", Int::class.javaPrimitiveType)
         hook(setRadius).intercept { chain ->
-            val radius = preferences.keyCorner()
+            val radius = appearance.int(Settings.KEY_KEY_CORNER)
             if (radius < 0) {
                 chain.proceed()
             } else {
@@ -46,7 +55,7 @@ internal fun XposedInterface.installAppearanceHooks(
             List(11) { Int::class.javaPrimitiveType!! } + padding
         val constructor = dimensions.getDeclaredConstructor(*dimensionsParameters.toTypedArray())
         hook(constructor).intercept { chain ->
-            val radius = preferences.keyCorner()
+            val radius = appearance.int(Settings.KEY_KEY_CORNER)
             if (radius < 0) {
                 chain.proceed()
             } else {
@@ -104,27 +113,27 @@ internal fun XposedInterface.installAppearanceHooks(
     }
 
     installAppearanceHook(preferences, "key colors and text sizes") {
-        installKeyTheme(loader, preferences)
+        installKeyTheme(loader, appearance)
     }
 
-    installAppearanceHook(preferences, "Monet resource colors") {
+    val resourceColors = installAppearanceHook(preferences, "Monet resource colors") {
         installMonetResourceColors(loader, preferences, monetAssets)
     }
 
-    installAppearanceHook(preferences, "Monet input view inset fill") {
+    val inputInset = installAppearanceHook(preferences, "Monet input view inset fill") {
         installMonetInputInsetFill(loader, preferences, monetAssets)
     }
 
-    installAppearanceHook(preferences, "Monet candidate palette") {
-        installMonetCandidatePalette(loader, preferences, context, monetAssets)
+    val candidatePalette = installAppearanceHook(preferences, "Monet candidate palette") {
+        installMonetCandidatePalette(loader, preferences, app, monetAssets)
     }
 
     installAppearanceHook(preferences, "secondary character offsets") {
-        installSecondaryCharacterOffsets(loader, preferences)
+        installSecondaryCharacterOffsets(loader, appearance)
     }
 
     installAppearanceHook(preferences, "candidate highlight appearance") {
-        installCandidateTheme(loader, preferences)
+        installCandidateTheme(loader, appearance)
     }
 
     installAppearanceHook(preferences, "pinyin start padding") {
@@ -140,11 +149,11 @@ internal fun XposedInterface.installAppearanceHooks(
                 val padding = adjustments.getOrPut(container) {
                     PinyinPadding(container.paddingStart).also { adjustment ->
                         container.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-                            adjustment.applyTo(view, preferences.appearanceInt(Settings.KEY_PINYIN_START_OFFSET))
+                            adjustment.applyTo(view, appearance.int(Settings.KEY_PINYIN_START_OFFSET))
                         }
                     }
                 }
-                padding.applyTo(container, preferences.appearanceInt(Settings.KEY_PINYIN_START_OFFSET))
+                padding.applyTo(container, appearance.int(Settings.KEY_PINYIN_START_OFFSET))
             }
             result
         }
@@ -155,13 +164,14 @@ internal fun XposedInterface.installAppearanceHooks(
         val textSize = sizes.getDeclaredMethod("n", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
         hook(textSize).intercept { chain ->
             val size = chain.proceed() as Float
-            val percent = preferences.appearanceInt(Settings.KEY_CANDIDATE_TEXT_SCALE)
+            val percent = appearance.int(Settings.KEY_CANDIDATE_TEXT_SCALE)
             if (percent == 100 || !isCandidateSizeCaller()) size else size * (percent / 100f)
         }
     }
+    return resourceColors && inputInset && candidatePalette
 }
 
-private fun XposedInterface.installSecondaryCharacterOffsets(loader: ClassLoader, preferences: SharedPreferences) {
+private fun XposedInterface.installSecondaryCharacterOffsets(loader: ClassLoader, appearance: ActiveAppearance) {
     val key = Class.forName("$HOST.keyboard.selfdraw.j", false, loader)
     val keyboardView = key.getDeclaredMethod("W")
     val rightMargin = key.getDeclaredField("z").apply { isAccessible = true }
@@ -171,8 +181,8 @@ private fun XposedInterface.installSecondaryCharacterOffsets(loader: ClassLoader
         val renderer = Class.forName("$HOST.keyboard.selfdraw.drawmethod.$name", false, loader)
         val drawText = renderer.getDeclaredMethod("b", Canvas::class.java, key)
         hook(drawText).intercept { chain ->
-            val x = preferences.appearanceInt(Settings.KEY_SECONDARY_LABEL_X)
-            val y = preferences.appearanceInt(Settings.KEY_SECONDARY_LABEL_Y)
+            val x = appearance.int(Settings.KEY_SECONDARY_LABEL_X)
+            val y = appearance.int(Settings.KEY_SECONDARY_LABEL_Y)
             if (x == 0 && y == 0) return@intercept chain.proceed()
 
             val button = chain.getArg(1)
@@ -217,7 +227,7 @@ private fun isCandidateSizeCaller(): Boolean {
         hostType == "$HOST.hardware.view.c"
 }
 
-private fun XposedInterface.installKeyTheme(loader: ClassLoader, preferences: SharedPreferences) {
+private fun XposedInterface.installKeyTheme(loader: ClassLoader, appearance: ActiveAppearance) {
     val key = Class.forName("$HOST.keyboard.selfdraw.j", false, loader)
     val keyboardView = key.getDeclaredMethod("W")
     val colorSetters: Map<String, (KeyPalette) -> Int> = mapOf(
@@ -234,15 +244,22 @@ private fun XposedInterface.installKeyTheme(loader: ClassLoader, preferences: Sh
     for ((name, color) in colorSetters) {
         val setter = key.getDeclaredMethod(name, Int::class.javaPrimitiveType)
         hook(setter).intercept { chain ->
-            val theme = preferences.appearanceInt(Settings.KEY_KEY_THEME)
+            val theme = appearance.int(Settings.KEY_KEY_THEME)
             val original = chain.getArg(0) as Int
-            if (theme == 0 || theme == Settings.THEME_MONET || Color.alpha(original) == 0) {
-                chain.proceed()
+            val base = if (theme == 0 || theme == Settings.THEME_MONET || Color.alpha(original) == 0) {
+                original
             } else {
                 val keyboard = keyboardView.invoke(chain.thisObject) as View
-                chain.proceed(arrayOf(color(preferences.palette(theme, keyboard.context))))
+                color(appearance.palette(theme, keyboard.context))
             }
+            val result = if (name == "p1") scaledShadow(base, appearance.int(Settings.KEY_SHADOW_SCALE)) else base
+            if (original == result) chain.proceed() else chain.proceed(arrayOf(result))
         }
+    }
+
+    // The T9 renderer subtracts the shadow height even when the shadow is transparent.
+    hook(key.getDeclaredMethod("q1", Float::class.javaPrimitiveType)).intercept { chain ->
+        if (appearance.int(Settings.KEY_SHADOW_SCALE) == 0) chain.proceed(arrayOf(0f)) else chain.proceed()
     }
 
     for ((name, setting) in mapOf(
@@ -252,7 +269,7 @@ private fun XposedInterface.installKeyTheme(loader: ClassLoader, preferences: Sh
     )) {
         val setter = key.getDeclaredMethod(name, Int::class.javaPrimitiveType)
         hook(setter).intercept { chain ->
-            val percent = preferences.appearanceInt(setting)
+            val percent = appearance.int(setting)
             val original = chain.getArg(0) as Int
             if (original <= 0 || percent == 100) {
                 chain.proceed()
@@ -263,7 +280,7 @@ private fun XposedInterface.installKeyTheme(loader: ClassLoader, preferences: Sh
     }
 }
 
-private fun XposedInterface.installCandidateTheme(loader: ClassLoader, preferences: SharedPreferences) {
+private fun XposedInterface.installCandidateTheme(loader: ClassLoader, appearance: ActiveAppearance) {
     val item = Class.forName("$HOST.candidate.selfdraw.selfview.e", false, loader)
     val ids = Class.forName("$HOST.s", false, loader)
     val candidateContainer = ids.getDeclaredField("candidate_item_container_rl")
@@ -275,42 +292,55 @@ private fun XposedInterface.installCandidateTheme(loader: ClassLoader, preferenc
         (id.invoke(chain.thisObject) as Int) == candidateContainer.getInt(null)
 
     hook(setCorner).intercept { chain ->
-        val radius = preferences.appearanceInt(Settings.KEY_CANDIDATE_CORNER)
+        val radius = appearance.int(Settings.KEY_CANDIDATE_CORNER)
         if (radius < 0 || !isCandidate(chain)) chain.proceed() else chain.proceed(arrayOf(radius))
     }
     hook(resolveColor).intercept { chain ->
         val original = chain.proceed() as Int
-        if (preferences.usesKeyboardMonet() || Color.alpha(original) == 0 || !isCandidate(chain)) return@intercept original
-        val theme = preferences.appearanceInt(Settings.KEY_CANDIDATE_THEME)
-        if (theme == 0) original else preferences.palette(theme, context.invoke(chain.thisObject) as Context).candidate
+        if (appearance.int(Settings.KEY_KEY_THEME) == Settings.THEME_MONET || Color.alpha(original) == 0 ||
+            !isCandidate(chain)) return@intercept original
+        val theme = appearance.int(Settings.KEY_CANDIDATE_THEME)
+        if (theme == 0) original else appearance.palette(theme, context.invoke(chain.thisObject) as Context).candidate
     }
 }
 
-private fun SharedPreferences.palette(theme: Int, context: Context): KeyPalette {
+private fun ActiveAppearance.palette(theme: Int, context: Context): KeyPalette {
     val night = context.isNightUi()
-    val customColor = if (theme == 4) appearanceInt(Settings.KEY_CUSTOM_THEME_COLOR) else 0
+    val customColor = if (theme == 4) int(Settings.KEY_CUSTOM_THEME_COLOR) else 0
     return keyboardPalette(theme, night, customColor)
 }
 
-private fun SharedPreferences.appearanceInt(key: String): Int {
+internal fun SharedPreferences.appearanceInt(key: String, night: Boolean): Int {
     val setting = Settings.integers.getValue(key)
-    return getInt(key, setting.default).coerceIn(setting.range)
+    val dark = night && getBoolean(Settings.KEY_SEPARATE_DARK, false)
+    return getInt(appearanceKey(key, dark), setting.default).coerceIn(setting.range)
 }
 
-private fun SharedPreferences.keyCorner(): Int = appearanceInt(Settings.KEY_KEY_CORNER)
+internal class ActiveAppearance(private val prefs: SharedPreferences, private val app: Context) {
+    val night: Boolean get() = app.isNightUi()
+    fun int(key: String, night: Boolean = this.night): Int = prefs.appearanceInt(key, night)
+    fun customized(key: String): Boolean {
+        val default = Settings.integers.getValue(key).default
+        return prefs.appearanceInt(key, false) != default || prefs.appearanceInt(key, true) != default
+    }
+}
 
 private inline fun XposedInterface.installAppearanceHook(
     preferences: SharedPreferences,
     name: String,
     install: () -> Unit,
-) {
+): Boolean {
     try {
         install()
+        return true
     } catch (failure: ReflectiveOperationException) {
         moduleLog(preferences, Log.WARN, "Could not resolve $name for WeType 4.0.2", failure)
     } catch (failure: HookFailedError) {
         moduleLog(preferences, Log.WARN, "Could not install $name for WeType 4.0.2", failure)
+    } catch (failure: LinkageError) {
+        moduleLog(preferences, Log.WARN, "Could not link $name for WeType 4.0.2", failure)
     }
+    return false
 }
 
 private const val HOST = "com.tencent.wetype.plugin.hld"

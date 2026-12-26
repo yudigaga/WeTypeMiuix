@@ -32,7 +32,7 @@ class KeyboardConfigurationTest {
 
     @Test
     fun swipeBindingsRetainOnlyKnownKeysAndActions() {
-        val bindings = SwipeBindings.parse("q:1,2:11,0:8,!:6,a:0,b:17,qwerty_shift:13,t9_enter:14,t9_shift:13")
+        val bindings = SwipeBindings.parse("q:1,2:11,0:8,!:6,a:0,b:26,qwerty_shift:13,t9_enter:14,t9_shift:13")
         assertEquals(mapOf("q" to 1, "2" to 11, "qwerty_shift" to 13, "t9_enter" to 14), bindings)
         assertEquals("2:11,q:1,qwerty_shift:13,t9_enter:14", SwipeBindings.encode(bindings))
     }
@@ -124,6 +124,51 @@ class KeyboardConfigurationTest {
         assertTrue(settings.saveTo(preferences.value))
         assertEquals(settings, KeyboardSettings.readFrom(preferences.value))
         assertEquals(settings, KeyboardSettings.fromJson(settings.toJson()))
+    }
+
+    @Test
+    fun swipeDistanceDefaultsForOldBackupsAndSurvivesSaveAndRestore() {
+        val key = Settings.KEY_SWIPE_DISTANCE_DP
+        val preferences = TestPreferences()
+        assertEquals(28, KeyboardSettings.readFrom(preferences.value).int(key))
+        assertEquals(28, KeyboardSettings.fromJson(org.json.JSONObject()).int(key))
+        val custom = KeyboardSettings().withSwipeBinding("dp9_3_2", SwipeBindings.OPEN_MODULE_SETTINGS).withInt(key, 44)
+        assertTrue(custom.saveTo(preferences.value))
+        assertEquals(custom, KeyboardSettings.readFrom(preferences.value))
+        assertEquals(custom, KeyboardSettings.fromJson(custom.toJson()))
+        assertEquals(12, custom.withInt(key, 1).int(key))
+        assertEquals(64, custom.withInt(key, 999).int(key))
+        assertEquals(28, custom.reset().int(key))
+    }
+
+    @Test
+    fun swipeTextsAndStylesSurviveSavingRestoringAndClearing() {
+        val prefs = TestPreferences()
+        val old = org.json.JSONObject().put(Settings.KEY_SWIPE_BINDINGS, "a:7,dp9_3_2:4")
+            .put(Settings.KEY_SWIPE_DISTANCE_DP, 31)
+        val base = KeyboardSettings.fromJson(old)
+        assertEquals(31, base.int(Settings.KEY_SWIPE_DISTANCE_DP))
+        assertEquals(28, base.int(Settings.KEY_SWIPE_UP_DISTANCE_DP))
+        assertEquals("", base.swipeTexts)
+        val slot = SwipeStroke.HoldUp.slot("dp9_3_2")
+        val next = requireNotNull(base.withSwipeAction(slot, SwipeBindings.INSERT_TEXT, "工作,,:📅\n计划"))
+            .withInt(Settings.KEY_SWIPE_UP_DISTANCE_DP, 47)
+            .withFlag(Settings.KEY_SHOW_SWIPE_LABELS, true)
+            .withFlag(Settings.KEY_SWIPE_CUSTOM_COLOR, true)
+            .withInt(Settings.KEY_SWIPE_LABEL_COLOR, 0xff123456.toInt())
+            .withInt(Settings.KEY_SWIPE_LABEL_SIZE, 14)
+            .withInt(Settings.KEY_SWIPE_LABEL_X, -4)
+            .withInt(Settings.KEY_SWIPE_LABEL_Y, 5)
+            .withSwipeLabel(SwipeBindings.INSERT_TEXT, "🟢🔵🟣🟠🔴🟡")
+        assertTrue(next.saveTo(prefs.value))
+        assertEquals(next, KeyboardSettings.readFrom(prefs.value))
+        assertEquals(next, KeyboardSettings.fromJson(org.json.JSONObject(next.toJson().toString())))
+        assertEquals("工作,,:📅\n计划", SwipeBindings.texts(next.swipeTexts)[slot])
+        assertEquals("🟢🔵🟣🟠🔴🟡", SwipeBindings.labels(next.swipeLabels)[SwipeBindings.INSERT_TEXT])
+        assertEquals(4, SwipeBindings.parse(next.swipeBindings)["dp9_3_2"])
+        assertEquals("", next.withSwipeBinding(slot, 0).swipeTexts)
+        assertEquals("", next.withSwipeBinding(slot, SwipeBindings.UNDO).swipeTexts)
+        assertEquals(KeyboardSettings(), next.reset())
     }
 
     @Test

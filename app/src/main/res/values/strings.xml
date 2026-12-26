@@ -24,7 +24,7 @@
     <string name="module_repository">模块仓库</string>
     <string name="module_repository_slug" translatable="false">yudigaga/WeTypeMiuix</string>
     <string name="module_repository_open_failed">打开仓库失败，请检查是否安装了浏览器</string>
-    <string name="gesture_section_hint">为 26 键、九宫格和双拼设置下滑动作</string>
+    <string name="gesture_section_hint">为 26 键、九宫格和双拼设置上滑、下滑和长按滑动</string>
     <string name="feedback_section_hint">设置按键音、振动和自定义波形</string>
     <string name="bottom_bar_section_hint">选择键盘上方的快捷按钮与外观</string>
     <string name="system_clipboard_settings">系统剪贴板</string>
@@ -41,8 +41,12 @@
     <string name="clipboard_history_section">历史记录</string>
     <string name="clipboard_show_system_attachments">显示系统剪贴板的图片和文件</string>
     <string name="clipboard_show_system_attachments_hint">在微信剪贴板中显示系统已保存的附件。</string>
-    <string name="system_clipboard_history_hint">系统剪贴板的本机历史保留最近 200 条。开启系统「截屏自动写入剪贴板」后，输入法收到的截屏会在可读时保存到历史。</string>
-    <string name="wetype_clipboard_history_hint">微信输入法使用自己的文字历史，保留条数上限至少 200 条，沿用输入法的存储体积限制。</string>
+    <string name="system_capacity">历史条数上限</string>
+    <string name="wetype_capacity">历史容量下限</string>
+    <string name="history_entries">%1$d 条</string>
+    <string name="capacity_notice">调低后，下次写入或清理时可能移除较早的记录及附件，包括已标记的条目。</string>
+    <string name="system_clipboard_history_hint">本机写入和跨设备合并共用上限。开启系统「截屏自动写入剪贴板」后，输入法收到的截屏会在可读时保存到历史。</string>
+    <string name="wetype_clipboard_history_hint">微信输入法使用自己的本机历史。如果原生容量更大，则保留原生容量。存储体积限制仍由输入法决定。</string>
     <string name="backup_section">备份与日志</string>
     <string name="backup_section_hint">备份和恢复模块设置，调整日志等级</string>
     <string name="settings_back">返回</string>
@@ -62,7 +66,7 @@
     <string name="target_version">适配微信输入法 4.0.2（60201）</string>
     <string name="appearance">外观</string>
     <string name="feedback">触感音效</string>
-    <string name="gestures">下滑手势</string>
+    <string name="gestures">按键手势</string>
     <string name="controls">底栏</string>
     <string name="bottom_bar">键盘快捷栏</string>
     <string name="backup">备份</string>
@@ -110,16 +114,17 @@
     <string name="waveform_error">请输入 1–8 段波形。每段 1–200 毫秒，强度 0–255，总时长不超过 500 毫秒。</string>
     <string name="swipe_keyboard">键盘布局</string>
     <string name="swipe_double_pin_scheme">双拼方案</string>
-    <string name="swipe_select_hint">点按键帽设置下滑动作</string>
+    <string name="swipe_select_hint">点按键帽编辑当前手势，选中的键可在下方试滑。</string>
     <string name="swipe_edit_key">键位 %1$s</string>
     <string name="swipe_key_unbound">%1$s，未绑定</string>
     <string name="swipe_key_bound">%1$s，%2$s</string>
     <string name="swipe_clear">清除绑定</string>
     <string name="swipe_close">完成</string>
-    <string name="swipe_action">下滑动作</string>
-    <string name="swipe_show_labels">在键面显示下滑动作标签</string>
-    <string name="swipe_action_label">自定义动作标签（默认 %1$s）</string>
-    <string name="swipe_hint">从已绑定的按键向下滑动并松手即可触发。</string>
+    <string name="swipe_action">手势动作</string>
+    <string name="swipe_show_labels">在键面显示手势标签</string>
+    <string name="swipe_action_label">同一动作共用标签（默认 %1$s）</string>
+    <string name="swipe_trigger_distance">下滑触发距离</string>
+    <string name="swipe_hint">滑到设定距离后松手触发。轻微回弹仍生效，滑回原处取消。</string>
     <string name="bottom_bar_description">在停靠键盘上方的工具栏左侧显示快捷按钮。</string>
     <string name="bottom_bar_layout">快捷按钮</string>
     <string name="bottom_bar_preview">按钮排列预览</string>
@@ -209,6 +214,15 @@
         <item>打开微信输入法设置</item>
         <item>打开微信输入法剪贴板</item>
         <item>打开微信输入法常用语</item>
+        <item>输入自定义文本</item>
+        <item>输入符号</item>
+        <item>输入日期（年-月-日）</item>
+        <item>输入时间（时:分）</item>
+        <item>撤销</item>
+        <item>重做</item>
+        <item>删除整行</item>
+        <item>移到行首</item>
+        <item>移到行尾</item>
     </string-array>
     <string-array name="log_levels">
         <item>关闭</item>

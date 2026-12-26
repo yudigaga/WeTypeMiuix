@@ -1,0 +1,37 @@
+<resources>
+    <string name="swipe_up_distance">上滑触发距离</string>
+    <string name="swipe_stroke">编辑手势</string>
+    <string-array name="swipe_strokes">
+        <item>下滑</item>
+        <item>上滑</item>
+        <item>长按后下滑</item>
+        <item>长按后上滑</item>
+    </string-array>
+    <string name="swipe_hold_hint">绑定长按滑动后，该键短按在松手时输入，原生长按（如语音、连删）停用。按住 %1$d 毫秒后再滑动。</string>
+    <string name="swipe_text">输入内容</string>
+    <string name="swipe_symbol">符号，可直接输入</string>
+    <string name="swipe_limit">每个绑定最多 64 个字符，所有绑定的文本数据合计最多 128 KiB。</string>
+    <string name="swipe_over_limit">文本超出限制，请缩短内容后再试。</string>
+    <string name="swipe_line_hint">按换行符分行。删除整行需要单个光标和完整的编辑内容，部分应用不支持。</string>
+    <string name="swipe_copy">从其他方案复制</string>
+    <string name="swipe_copy_from">来源方案</string>
+    <string name="swipe_copy_hint">将用%1$s的四种手势和输入内容覆盖%2$s的%3$s绑定。保存设置前可放弃更改。</string>
+    <string name="swipe_copy_apply">覆盖草稿</string>
+    <string name="swipe_copy_done">已复制到%1$s的%2$s草稿</string>
+    <string name="swipe_cancel">取消</string>
+    <string name="swipe_label_size">标签字号</string>
+    <string name="swipe_label_x">水平偏移</string>
+    <string name="swipe_label_y">垂直偏移</string>
+    <string name="swipe_custom_color">自定义标签颜色</string>
+    <string name="swipe_label_hint">上滑标签在键位上方，下滑标签在下方。长按滑动以「长」标记。默认颜色跟随浅深模式。</string>
+    <string name="swipe_try">试滑区 · %1$s</string>
+    <string name="swipe_try_hint">从中间按住并滑动。只显示草稿识别结果，不执行动作。</string>
+    <string name="swipe_try_pending">等待滑动</string>
+    <string name="swipe_try_ready">已长按，请滑动</string>
+    <string name="swipe_try_stock">交给原生键盘</string>
+    <string name="swipe_try_claimed">松手触发</string>
+    <string name="swipe_try_result">已识别</string>
+    <string name="swipe_try_cancelled">已取消</string>
+    <string name="swipe_try_progress">%1$s · %2$d / %3$d dp</string>
+    <string name="swipe_try_action">%1$s · %2$s · %3$s</string>
+</resources>

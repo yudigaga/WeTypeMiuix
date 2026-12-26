@@ -1,6 +1,7 @@
 package local.wetypemiuix
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -40,18 +41,58 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 internal fun AppearancePanel(settings: KeyboardSettings, update: (KeyboardSettings) -> Unit, enabled: Boolean) {
-    val keyTheme = settings.int(Settings.KEY_KEY_THEME)
+    val split = settings.flag(Settings.KEY_SEPARATE_DARK)
+    val night = isSystemInDarkTheme()
+    var editDark by rememberSaveable { mutableStateOf(night) }
+    val dark = split && editDark
+    fun slot(key: String) = appearanceKey(key, dark)
+    val keyTheme = settings.int(slot(Settings.KEY_KEY_THEME))
     val monet = keyTheme == Settings.THEME_MONET
     val themes = stringArrayResource(R.array.themes)
     Card(modifier = Modifier.fillMaxWidth()) {
-        IntSlider(settings, update, enabled, Settings.KEY_OPACITY, R.string.opacity_title, R.string.percent, R.string.opacity_description)
+        SwitchPreference(
+            title = stringResource(R.string.separate_dark), summary = stringResource(R.string.separate_dark_hint),
+            checked = split, enabled = enabled, onCheckedChange = { update(settings.separateDarkAppearance(it)) },
+        )
+        if (split) {
+            OverlayDropdownPreference(
+                title = stringResource(R.string.edit_appearance), items = stringArrayResource(R.array.appearance_modes).asList(),
+                selectedIndex = if (editDark) 1 else 0, onSelectedIndexChange = { editDark = it == 1 },
+            )
+        }
+    }
+    KeyboardAppearancePreview(settings, night = if (split) editDark else night, enabled = enabled)
+    Card(modifier = Modifier.fillMaxWidth()) {
+        val names = stringArrayResource(R.array.appearance_presets)
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.appearance_presets), style = MiuixTheme.textStyles.body1)
+            for (row in AppearancePreset.entries.chunked(2)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (preset in row) {
+                        TextButton(
+                            text = names[preset.ordinal], modifier = Modifier.weight(1f), enabled = enabled,
+                            onClick = { update(settings.withAppearancePreset(preset, dark)) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        IntSlider(settings, update, enabled, slot(Settings.KEY_HEIGHT_SCALE), R.string.keyboard_height_scale, R.string.percent, R.string.keyboard_height_hint)
+        IntSlider(settings, update, enabled, slot(Settings.KEY_KEY_GAP), R.string.key_gap, R.string.dp, R.string.key_gap_hint)
+        IntSlider(settings, update, enabled, slot(Settings.KEY_SHADOW_SCALE), R.string.key_shadow_scale, R.string.percent)
+        IntSlider(settings, update, enabled, slot(Settings.KEY_PRESS_SCALE), R.string.key_press_scale, R.string.percent, R.string.key_press_hint)
+    }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        IntSlider(settings, update, enabled, slot(Settings.KEY_OPACITY), R.string.opacity_title, R.string.percent, R.string.opacity_description)
         SettingDivider()
-        Choice(settings, update, enabled, Settings.KEY_KEY_THEME, R.string.key_theme, themes + stringResource(R.string.theme_monet))
-        IntSlider(settings, update, enabled, Settings.KEY_KEY_CORNER, R.string.key_corner, R.string.integer)
-        IntSlider(settings, update, enabled, Settings.KEY_MAIN_TEXT_SCALE, R.string.main_text_scale, R.string.percent)
-        IntSlider(settings, update, enabled, Settings.KEY_SUB_TEXT_SCALE, R.string.sub_text_scale, R.string.percent)
-        IntSlider(settings, update, enabled, Settings.KEY_SECONDARY_LABEL_X, R.string.secondary_label_x, R.string.dp)
-        IntSlider(settings, update, enabled, Settings.KEY_SECONDARY_LABEL_Y, R.string.secondary_label_y, R.string.dp)
+        Choice(settings, update, enabled, slot(Settings.KEY_KEY_THEME), R.string.key_theme, themes + stringResource(R.string.theme_monet))
+        IntSlider(settings, update, enabled, slot(Settings.KEY_KEY_CORNER), R.string.key_corner, R.string.integer)
+        IntSlider(settings, update, enabled, slot(Settings.KEY_MAIN_TEXT_SCALE), R.string.main_text_scale, R.string.percent)
+        IntSlider(settings, update, enabled, slot(Settings.KEY_SUB_TEXT_SCALE), R.string.sub_text_scale, R.string.percent)
+        IntSlider(settings, update, enabled, slot(Settings.KEY_SECONDARY_LABEL_X), R.string.secondary_label_x, R.string.dp)
+        IntSlider(settings, update, enabled, slot(Settings.KEY_SECONDARY_LABEL_Y), R.string.secondary_label_y, R.string.dp)
     }
     Card(modifier = Modifier.fillMaxWidth()) {
         if (monet) {
@@ -60,19 +101,19 @@ internal fun AppearancePanel(settings: KeyboardSettings, update: (KeyboardSettin
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.padding(16.dp),
             )
         } else {
-            Choice(settings, update, enabled, Settings.KEY_CANDIDATE_THEME, R.string.candidate_theme, themes)
+            Choice(settings, update, enabled, slot(Settings.KEY_CANDIDATE_THEME), R.string.candidate_theme, themes)
         }
-        IntSlider(settings, update, enabled, Settings.KEY_CANDIDATE_CORNER, R.string.candidate_corner, R.string.integer)
-        IntSlider(settings, update, enabled, Settings.KEY_CANDIDATE_TEXT_SCALE, R.string.candidate_text_scale, R.string.percent)
-        IntSlider(settings, update, enabled, Settings.KEY_PINYIN_START_OFFSET, R.string.pinyin_offset, R.string.dp)
+        IntSlider(settings, update, enabled, slot(Settings.KEY_CANDIDATE_CORNER), R.string.candidate_corner, R.string.integer)
+        IntSlider(settings, update, enabled, slot(Settings.KEY_CANDIDATE_TEXT_SCALE), R.string.candidate_text_scale, R.string.percent)
+        IntSlider(settings, update, enabled, slot(Settings.KEY_PINYIN_START_OFFSET), R.string.pinyin_offset, R.string.dp)
     }
-    if (keyTheme == 4 || (!monet && settings.int(Settings.KEY_CANDIDATE_THEME) == 4)) {
+    if (keyTheme == 4 || (!monet && settings.int(slot(Settings.KEY_CANDIDATE_THEME)) == 4)) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(stringResource(R.string.custom_theme_color), style = MiuixTheme.textStyles.body1)
                 ColorPicker(
-                    color = Color(settings.int(Settings.KEY_CUSTOM_THEME_COLOR)),
-                    onColorChanged = { if (enabled) update(settings.withInt(Settings.KEY_CUSTOM_THEME_COLOR, it.toArgb())) },
+                    color = Color(settings.int(slot(Settings.KEY_CUSTOM_THEME_COLOR))),
+                    onColorChanged = { if (enabled) update(settings.withInt(slot(Settings.KEY_CUSTOM_THEME_COLOR), it.toArgb())) },
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }
@@ -169,13 +210,21 @@ internal fun SwipePanel(settings: KeyboardSettings, update: (KeyboardSettings) -
     var schemeIndex by rememberSaveable { mutableIntStateOf(0) }
     var savedKey by rememberSaveable { mutableStateOf<String?>(null) }
     var editorOpen by rememberSaveable { mutableStateOf(false) }
+    var strokeIndex by rememberSaveable { mutableIntStateOf(0) }
+    val stroke = SwipeStroke.entries[strokeIndex]
+    val strokes = stringArrayResource(R.array.swipe_strokes)
     val layout = SwipePreviewLayout.entries[layoutIndex]
     val scheme = SwipeDoublePinScheme.entries[schemeIndex].takeIf { layout.isDoublePin }
-    val selectedKey = layout.resolveKey(savedKey, scheme)
+    val selectedKey = remember(layout, savedKey, scheme) { layout.resolveKey(savedKey, scheme) }
     val bindings = remember(settings.swipeBindings) { SwipeBindings.parse(settings.swipeBindings) }
+    val texts = remember(settings.swipeTexts) { SwipeBindings.texts(settings.swipeTexts) }
     val customLabels = remember(settings.swipeLabels) { SwipeBindings.labels(settings.swipeLabels) }
     val actionNames = stringArrayResource(R.array.swipe_actions)
     Card(modifier = Modifier.fillMaxWidth()) {
+        IntSlider(settings, update, enabled, Settings.KEY_SWIPE_DISTANCE_DP, R.string.swipe_trigger_distance,
+            R.string.dp, R.string.swipe_hint)
+        IntSlider(settings, update, enabled, Settings.KEY_SWIPE_UP_DISTANCE_DP, R.string.swipe_up_distance, R.string.dp)
+        SettingDivider()
         OverlayDropdownPreference(
             title = stringResource(R.string.swipe_keyboard), items = stringArrayResource(R.array.swipe_layouts).asList(),
             selectedIndex = layoutIndex, onSelectedIndexChange = { index ->
@@ -197,64 +246,134 @@ internal fun SwipePanel(settings: KeyboardSettings, update: (KeyboardSettings) -
                     }
                 },
             )
+            CopySwipeScheme(layout, scheme, settings, update, enabled)
+        }
+        OverlayDropdownPreference(
+            title = stringResource(R.string.swipe_stroke), items = strokes.asList(), selectedIndex = strokeIndex,
+            onSelectedIndexChange = { strokeIndex = it },
+        )
+        if (stroke.held) {
+            Text(
+                stringResource(R.string.swipe_hold_hint, android.view.ViewConfiguration.getLongPressTimeout()),
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary, style = MiuixTheme.textStyles.body2,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
         }
         Text(
             stringResource(R.string.swipe_select_hint), color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             style = MiuixTheme.textStyles.body2, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
         )
-        SwipeKeyPreview(layout, selectedKey, bindings, customLabels, actionNames, onKeySelect = { key ->
+        SwipeKeyPreview(layout, stroke, selectedKey, bindings, customLabels, actionNames, onKeySelect = { key ->
             savedKey = key
             editorOpen = true
         }, modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 16.dp), scheme = scheme)
-        SettingDivider()
-        Flag(settings, update, enabled, Settings.KEY_SHOW_SWIPE_LABELS, R.string.swipe_show_labels)
     }
-    PanelHint(R.string.swipe_hint)
     if (selectedKey != null) {
-        val action = bindings[selectedKey] ?: 0
-        SwipeActionEditor(
-            visible = editorOpen, keyName = layout.keyName(selectedKey, scheme), action = action, actionNames = actionNames,
-            label = customLabels[action].orEmpty(), enabled = enabled,
-            onActionChange = { if (enabled) update(settings.withSwipeBinding(selectedKey, it)) },
-            onLabelChange = { if (enabled) update(settings.withSwipeLabel(action, it)) },
-            onClose = { editorOpen = false },
-        )
+        val keyName = remember(layout, scheme, selectedKey) { layout.keyName(selectedKey, scheme) }
+        val slot = stroke.slot(selectedKey)
+        val commands = remember(bindings, texts, selectedKey) { SwipeMap(bindings, texts).byKey[selectedKey].orEmpty() }
+        SwipeTestArea(keyName, commands, settings, strokes, actionNames)
+        if (editorOpen) {
+            SwipeActionEditor(
+                keyName = "$keyName · ${strokes[strokeIndex]}", action = bindings[slot] ?: 0,
+                actionNames = actionNames, labels = customLabels, text = texts[slot].orEmpty(), enabled = enabled,
+                onApply = { action, text, label ->
+                    val changed = settings.withSwipeAction(slot, action, text)
+                    if (changed != null) {
+                        update(if (action == 0) changed else changed.withSwipeLabel(action, label))
+                        editorOpen = false
+                    }
+                    changed != null
+                },
+                onClose = { editorOpen = false },
+            )
+        }
+    }
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Flag(settings, update, enabled, Settings.KEY_SHOW_SWIPE_LABELS, R.string.swipe_show_labels)
+        if (settings.flag(Settings.KEY_SHOW_SWIPE_LABELS)) {
+            IntSlider(settings, update, enabled, Settings.KEY_SWIPE_LABEL_SIZE, R.string.swipe_label_size, R.string.sp,
+                R.string.swipe_label_hint)
+            IntSlider(settings, update, enabled, Settings.KEY_SWIPE_LABEL_X, R.string.swipe_label_x, R.string.dp)
+            IntSlider(settings, update, enabled, Settings.KEY_SWIPE_LABEL_Y, R.string.swipe_label_y, R.string.dp)
+            Flag(settings, update, enabled, Settings.KEY_SWIPE_CUSTOM_COLOR, R.string.swipe_custom_color)
+            if (settings.flag(Settings.KEY_SWIPE_CUSTOM_COLOR)) {
+                ColorPicker(
+                    color = Color(settings.int(Settings.KEY_SWIPE_LABEL_COLOR)),
+                    onColorChanged = { if (enabled) update(settings.withInt(Settings.KEY_SWIPE_LABEL_COLOR, it.toArgb())) },
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        }
     }
 }
 
 @Composable
 private fun SwipeActionEditor(
-    visible: Boolean,
     keyName: String,
     action: Int,
     actionNames: Array<String>,
-    label: String,
+    labels: Map<Int, String>,
+    text: String,
     enabled: Boolean,
-    onActionChange: (Int) -> Unit,
-    onLabelChange: (String) -> Unit,
+    onApply: (Int, String, String) -> Boolean,
     onClose: () -> Unit,
 ) {
-    OverlayDialog(title = stringResource(R.string.swipe_edit_key, keyName), show = visible, onDismissRequest = onClose) {
+    var selected by rememberSaveable { mutableIntStateOf(action) }
+    var content by rememberSaveable { mutableStateOf(text) }
+    var label by rememberSaveable(selected) { mutableStateOf(labels[selected].orEmpty()) }
+    var tooLong by remember { mutableStateOf(false) }
+    val needsText = SwipeBindings.needsText(selected)
+    OverlayDialog(title = stringResource(R.string.swipe_edit_key, keyName), show = true, onDismissRequest = onClose) {
         Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
             OverlayDropdownPreference(
-                title = stringResource(R.string.swipe_action), items = actionNames.asList(),
-                selectedIndex = action, onSelectedIndexChange = onActionChange, enabled = enabled,
+                title = stringResource(R.string.swipe_action), items = actionNames.asList(), selectedIndex = selected,
+                onSelectedIndexChange = {
+                    selected = it
+                    tooLong = false
+                }, enabled = enabled,
             )
-            if (action != 0) {
+            if (needsText) {
                 TextField(
-                    value = label, onValueChange = onLabelChange,
-                    label = stringResource(R.string.swipe_action_label, SwipeBindings.defaultLabels[action]),
-                    modifier = Modifier.fillMaxWidth(), enabled = enabled, singleLine = true,
+                    value = content, onValueChange = {
+                        tooLong = it.codePointCount(0, it.length) > SwipeBindings.MAX_TEXT_LENGTH
+                        if (!tooLong) content = it
+                    },
+                    label = stringResource(if (selected == SwipeBindings.INSERT_TEXT) R.string.swipe_text else R.string.swipe_symbol),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), enabled = enabled,
+                    singleLine = selected == SwipeBindings.INSERT_SYMBOL,
+                )
+                if (selected == SwipeBindings.INSERT_SYMBOL) {
+                    SwipeSymbolChoices(enabled) {
+                        content = it
+                        tooLong = false
+                    }
+                }
+                PanelHint(R.string.swipe_limit)
+                if (tooLong) {
+                    Text(stringResource(R.string.swipe_over_limit), color = MiuixTheme.colorScheme.error)
+                }
+            }
+            if (selected in SwipeBindings.DELETE_LINE..SwipeBindings.LINE_END) PanelHint(R.string.swipe_line_hint)
+            if (selected != 0) {
+                TextField(
+                    value = label, onValueChange = {
+                        if (it.codePointCount(0, it.length) <= SwipeBindings.MAX_LABEL_LENGTH) label = it
+                    },
+                    label = stringResource(R.string.swipe_action_label, SwipeBindings.defaultLabels[selected]),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp), enabled = enabled, singleLine = true,
                 )
             }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             ) {
-                if (action != 0) {
-                    TextButton(text = stringResource(R.string.swipe_clear), onClick = { onActionChange(0) }, enabled = enabled)
+                if (selected != 0) {
+                    TextButton(text = stringResource(R.string.swipe_clear), onClick = { onApply(0, "", "") }, enabled = enabled)
                 }
-                TextButton(text = stringResource(R.string.swipe_close), onClick = onClose, colors = ButtonDefaults.textButtonColorsPrimary())
+                TextButton(text = stringResource(R.string.swipe_close), onClick = {
+                    if (enabled) tooLong = !onApply(selected, content, label) else onClose()
+                }, enabled = !needsText || content.isNotEmpty() && !tooLong, colors = ButtonDefaults.textButtonColorsPrimary())
             }
         }
     }
@@ -341,6 +460,12 @@ internal fun ClipboardSettingsPanel(settings: KeyboardSettings, update: (Keyboar
         }
     }
     PanelHint(R.string.clipboard_history_section)
+    Card(modifier = Modifier.fillMaxWidth()) {
+        IntSlider(settings, update, enabled,
+            if (system) Settings.KEY_SYSTEM_CAPACITY else Settings.KEY_WETYPE_CAPACITY,
+            if (system) R.string.system_capacity else R.string.wetype_capacity,
+            R.string.history_entries, R.string.capacity_notice)
+    }
     if (!system) {
         Card(modifier = Modifier.fillMaxWidth()) {
             ClipboardDisplayOption(settings, update, enabled, Settings.KEY_WETYPE_CLIPBOARD_HIDE_SYSTEM_ATTACHMENTS,

@@ -10,11 +10,22 @@ internal object SwipeBindings {
     const val OPEN_WETYPE_SETTINGS = 14
     const val OPEN_CLIPBOARD = 15
     const val OPEN_PHRASES = 16
+    const val INSERT_TEXT = 17
+    const val INSERT_SYMBOL = 18
+    const val INSERT_DATE = 19
+    const val INSERT_TIME = 20
+    const val UNDO = 21
+    const val REDO = 22
+    const val DELETE_LINE = 23
+    const val LINE_START = 24
+    const val LINE_END = 25
+    const val MAX_TEXT_LENGTH = 64
+    const val MAX_TEXT_BYTES = 128 * 1024
     const val MAX_LABEL_LENGTH = 6
     val defaultLabels = listOf("", "←", "→", "↑", "↓", "全选", "剪切", "复制", "粘贴", "退格", "空格", "收起", "切换",
-        "模块", "设置", "剪贴板", "常用语")
+        "模块", "设置", "剪贴板", "常用语", "文本", "符号", "日期", "时间", "撤销", "重做", "删行", "行首", "行尾")
     private val actions = 1..defaultLabels.lastIndex
-    private val supportedKeys = buildSet {
+    private val baseKeys = buildSet {
         addAll((QWERTY + T9).map(Char::toString))
         addAll(SwipeFunctionKey.bindingIds)
         for (scheme in SwipeDoublePinScheme.entries) {
@@ -26,7 +37,34 @@ internal object SwipeBindings {
             }
         }
     }
+    private val supportedKeys = SwipeStroke.entries.flatMap { stroke -> baseKeys.map(stroke::slot) }.toSet()
     private val maxBindingsLength = supportedKeys.sumOf { it.length + 4 }
+
+    fun needsText(action: Int) = action == INSERT_TEXT || action == INSERT_SYMBOL
+
+    fun texts(data: String): Map<String, String> {
+        if (data.isEmpty()) return emptyMap()
+        require(data.encodeToByteArray().size <= MAX_TEXT_BYTES)
+        val json = JSONObject(data)
+        return buildMap {
+            for (slot in json.keys()) {
+                if (slot !in supportedKeys) continue
+                val text = json.getString(slot)
+                require(text.isNotEmpty() && text.codePointCount(0, text.length) <= MAX_TEXT_LENGTH)
+                put(slot, text)
+            }
+        }
+    }
+
+    fun encodeTexts(texts: Map<String, String>): String? {
+        if (texts.isEmpty()) return ""
+        val data = JSONObject()
+        for ((slot, text) in texts.toSortedMap()) {
+            if (slot !in supportedKeys || text.isEmpty() || text.codePointCount(0, text.length) > MAX_TEXT_LENGTH) return null
+            data.put(slot, text)
+        }
+        return data.toString().takeIf { it.encodeToByteArray().size <= MAX_TEXT_BYTES }
+    }
 
     fun parse(data: String): Map<String, Int> = buildMap {
         if (data.length > maxBindingsLength) return@buildMap
@@ -53,7 +91,7 @@ internal object SwipeBindings {
         }
         return buildMap {
             for (action in actions) {
-                val label = json.optString(action.toString()).filterNot(Char::isISOControl).take(MAX_LABEL_LENGTH)
+                val label = cleanLabel(json.optString(action.toString()))
                 if (label.isNotBlank()) put(action, label)
             }
         }
@@ -64,11 +102,26 @@ internal object SwipeBindings {
         val json = JSONObject()
         for ((action, label) in labels.toSortedMap()) {
             if (action !in actions) continue
-            val clean = label.filterNot(Char::isISOControl).take(MAX_LABEL_LENGTH)
+            val clean = cleanLabel(label)
             if (clean.isNotBlank()) json.put(action.toString(), clean)
         }
         return if (json.length() == 0) "" else json.toString()
     }
+
+    private fun cleanLabel(label: String): String {
+        val clean = label.filterNot(Char::isISOControl)
+        val count = minOf(MAX_LABEL_LENGTH, clean.codePointCount(0, clean.length))
+        return clean.substring(0, clean.offsetByCodePoints(0, count))
+    }
+}
+
+internal enum class SwipeStroke(private val prefix: String, val held: Boolean, val up: Boolean) {
+    Down("", false, false),
+    Up("u_", false, true),
+    HoldDown("hd_", true, false),
+    HoldUp("hu_", true, true);
+
+    fun slot(key: String): String = if (prefix.isEmpty()) key else prefix + key
 }
 
 internal enum class SwipeDoublePinScheme(val hostId: Int, val title: String) {

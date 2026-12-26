@@ -5,7 +5,6 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Resources
 import android.graphics.drawable.Drawable
-import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.util.LruCache
 import java.io.IOException
@@ -13,58 +12,63 @@ import local.wetypemiuix.R
 import local.wetypemiuix.monetToneColor
 import org.xmlpull.v1.XmlPullParserException
 
-internal class HostMonetAssets(private val ime: InputMethodService, moduleInfo: ApplicationInfo) {
+internal class HostMonetAssets(context: Context, moduleInfo: ApplicationInfo) {
+    private val app = context.applicationContext
+    val night: Boolean get() = app.isNightUi()
+
     private val moduleResources by lazy {
         try {
-            ime.packageManager.getResourcesForApplication(moduleInfo)
+            app.packageManager.getResourcesForApplication(moduleInfo)
         } catch (_: PackageManager.NameNotFoundException) {
             null
         }
     }
 
-    @Volatile private var systemPalette: Resources? = null
-    @Volatile private var initialLookupAttempted = false
+    @Volatile private var palette: Palette? = null
     private val drawableColors = ThreadLocal<Map<Int, Int>>()
-    private val drawables = LruCache<Pair<Int, Map<Int, Int>>, Drawable.ConstantState>(60)
+    private class IconCache(val colors: Map<Int, Int>) {
+        val drawables = LruCache<Int, Drawable.ConstantState>(60)
+    }
+    @Volatile private var icons: IconCache? = null
 
+    @Suppress("DEPRECATION")
+    private class Palette(val resources: Resources) {
+        val table = MonetColorTable({ monetToneColor(resources, it) }, { resources.getColor(it) })
+    }
+
+    @Synchronized
     fun refreshPalette() {
         // A fresh PackageManager lookup uses the current user's framework overlay paths.
         val fresh = try {
-            ime.packageManager.getResourcesForApplication("android")
+            app.packageManager.getResourcesForApplication("android")
         } catch (_: PackageManager.NameNotFoundException) {
-            null
+            palette?.resources ?: app.resources
         }
-        if (fresh != null) systemPalette = fresh
-        initialLookupAttempted = true
+        palette = Palette(fresh)
     }
 
-    fun paletteResources(host: Resources): Resources {
-        if (!initialLookupAttempted) refreshPalette()
-        return systemPalette ?: ime.baseContext?.resources ?: host
+    private fun current(): Palette = palette ?: synchronized(this) {
+        if (palette == null) refreshPalette()
+        checkNotNull(palette)
     }
 
-    fun color(host: Resources, role: MonetToneRole): Int = monetToneColor(paletteResources(host), role)
+    fun paletteResources(): Resources = current().resources
+    fun color(role: MonetToneRole): Int = current().table.color(role)
 
     fun inflationColor(id: Int): Int? = drawableColors.get()?.get(id)
 
-    @Suppress("DEPRECATION")
-    fun drawable(host: Resources, replacementId: Int): Drawable? {
+    fun drawable(replacementId: Int): Drawable? {
         if (Build.VERSION.SDK_INT < 34 || replacementId == 0) return null
         val resources = moduleResources ?: return null
-        val palette = paletteResources(host)
-        val colors = try {
-            drawablePlatformColors.associateWith { palette.getColor(it) }
-        } catch (_: Resources.NotFoundException) {
-            return null
-        }
-        val key = replacementId to colors
-        drawables.get(key)?.let { return it.newDrawable(resources).mutate() }
+        val colors = current().table.platformColors ?: return null
+        val cache = icons?.takeIf { it.colors == colors } ?: IconCache(colors).also { icons = it }
+        cache.drawables.get(replacementId)?.let { return it.newDrawable(resources).mutate() }
         val previous = drawableColors.get()
         drawableColors.set(colors)
         return try {
             // Inflate from the XML so an old framework drawable cache cannot keep a startup color.
             resources.getXml(replacementId).use { Drawable.createFromXml(resources, it, null) }.also { drawable ->
-                drawable.constantState?.let { drawables.put(key, it) }
+                drawable.constantState?.let { cache.drawables.put(replacementId, it) }
             }.mutate()
         } catch (_: Resources.NotFoundException) {
             null
@@ -74,6 +78,20 @@ internal class HostMonetAssets(private val ime: InputMethodService, moduleInfo: 
             null
         } finally {
             if (previous == null) drawableColors.remove() else drawableColors.set(previous)
+        }
+    }
+}
+
+internal class MonetColorTable(private val tone: (MonetToneRole) -> Int, platform: (Int) -> Int) {
+    private val tones = java.util.EnumMap<MonetToneRole, Int>(MonetToneRole::class.java)
+    @Synchronized
+    fun color(role: MonetToneRole): Int = tones.getOrPut(role) { tone(role) }
+
+    val platformColors: Map<Int, Int>? by lazy {
+        try {
+            drawablePlatformColors.associateWith(platform)
+        } catch (_: Resources.NotFoundException) {
+            null
         }
     }
 }

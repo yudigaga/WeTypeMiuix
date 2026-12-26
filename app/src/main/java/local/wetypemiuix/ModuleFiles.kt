@@ -18,7 +18,7 @@ internal object ModuleFiles {
     private const val FORMAT = "wetype-miuix-settings"
     private const val VERSION = 1
     private const val MAX_WAV_BYTES = 200_000
-    private const val MAX_BACKUP_BYTES = 300_000
+    private const val MAX_BACKUP_BYTES = 1_500_000
 
     fun readWav(resolver: ContentResolver, uri: Uri): ByteArray =
         openInput(resolver, uri).use { readAtMost(it, MAX_WAV_BYTES) }.also(::validateWav)

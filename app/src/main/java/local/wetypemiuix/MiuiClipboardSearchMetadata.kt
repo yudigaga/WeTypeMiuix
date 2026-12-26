@@ -25,7 +25,11 @@ internal data class MiuiClipboardSource(val packageName: String, val appName: St
     }
 }
 
-internal fun miuiClipboardFileNames(content: String?): List<String> {
+internal data class ClipboardFile(val name: String, val uri: String?, val bytes: Long?)
+
+internal fun miuiClipboardFileNames(content: String?): List<String> = miuiClipboardFiles(content).map { it.name }
+
+internal fun miuiClipboardFiles(content: String?): List<ClipboardFile> {
     if (content == null || !content.contains("uriFileName")) return emptyList()
     val items = try {
         JSONArray(content)
@@ -42,9 +46,10 @@ internal fun miuiClipboardFileNames(content: String?): List<String> {
                     null
                 }
                 else -> null
-            }
-            val name = (item?.opt("uriFileName") as? String)?.trim()
-            if (!name.isNullOrEmpty()) add(name)
+            } ?: continue
+            val name = (item.opt("uriFileName") as? String)?.trim()?.takeIf(String::isNotEmpty) ?: continue
+            add(ClipboardFile(name, (item.opt("fileUri") as? String)?.takeIf(String::isNotBlank),
+                item.optLong("dataSize", -1L).takeIf { it >= 0L }))
         }
     }
 }
@@ -52,6 +57,21 @@ internal fun miuiClipboardFileNames(content: String?): List<String> {
 private val searchSeparators = Regex("[\\s\\p{Z}._\\p{Pd}]+")
 
 private fun normalizeSearchText(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+
+internal class ClipboardSearchText(value: String) {
+    val text = normalizeSearchText(value)
+    val joined by lazy(LazyThreadSafetyMode.NONE) { text.replace(searchSeparators, "") }
+}
+
+internal class ClipboardSearchFields(source: MiuiClipboardSource?, values: List<String>) {
+    private val fields = buildList {
+        add(ClipboardSearchText(source?.label ?: MiuiClipboardSource.UNKNOWN_LABEL))
+        if (source?.appName != null) add(ClipboardSearchText(source.packageName))
+        for (value in values) add(ClipboardSearchText(value))
+    }
+
+    fun matches(query: MiuiClipboardSearchQuery): Boolean = fields.any(query::matches)
+}
 
 internal class MiuiClipboardSearchQuery(value: String) {
     private val literal = normalizeSearchText(value).trim()
@@ -67,11 +87,13 @@ internal class MiuiClipboardSearchQuery(value: String) {
         matches(source?.label ?: MiuiClipboardSource.UNKNOWN_LABEL) ||
             (source != null && source.appName != null && matches(source.packageName))
 
-    fun matches(candidate: String): Boolean {
-        val text = normalizeSearchText(candidate)
+    fun matches(candidate: String): Boolean = matches(ClipboardSearchText(candidate))
+
+    fun matches(candidate: ClipboardSearchText): Boolean {
+        val text = candidate.text
         if (text.contains(literal, ignoreCase = true)) return true
         if (words.isEmpty()) return false
-        val joined = text.replace(searchSeparators, "")
+        val joined = candidate.joined
         if (joined.contains(compact, ignoreCase = true)) return true
         if (words.size > 1) return words.all { joined.contains(it, ignoreCase = true) }
         var offset = 0

@@ -40,6 +40,7 @@ private const val SOURCE_PACKAGE = "sourcePackage"
 private const val SOURCE_LABEL = "sourceLabel"
 private const val SOURCE_ICON = "sourceIcon"
 private const val READER_UID = "readerUid"
+private const val NO_WAIT = "noWait"
 private const val MAX_ICON_BYTES = 8_192
 private const val ICON_SIZE = 40
 private val providerUri by lazy { Uri.parse("content://$AUTHORITY") }
@@ -170,6 +171,7 @@ internal fun XposedInterface.installSystemClipboardAppSource(loader: ClassLoader
             result
         }
         log(Log.INFO, TAG, "Installed system clipboard app source observer")
+        HookReporter.ready(HookFeature.ClipboardSource)
     } catch (error: ReflectiveOperationException) {
         log(Log.WARN, TAG, "System clipboard app source interfaces were not found", error)
     } catch (error: HookFailedError) {
@@ -187,6 +189,7 @@ internal fun XposedInterface.installClipboardAppSourceProvider(loader: ClassLoad
         val lock = Object()
         val reportedStage = AtomicBoolean()
         hook(call).intercept { chain ->
+            HookReporter.bind((chain.thisObject as ContentProvider).context)
             val operation = chain.getArg(0)
             if (operation == PUBLISH_ICON || operation == GET_ICON) {
                 val input = chain.thisObject as ContentProvider
@@ -234,7 +237,8 @@ internal fun XposedInterface.installClipboardAppSourceProvider(loader: ClassLoad
             val key = uid to time
             val source = synchronized(lock) {
                 val deadline = SystemClock.uptimeMillis() + 250
-                while (!staged.containsKey(key)) {
+                val wait = (chain.getArg(2) as? Bundle)?.getBoolean(NO_WAIT) != true
+                while (wait && !staged.containsKey(key)) {
                     val remaining = deadline - SystemClock.uptimeMillis()
                     if (remaining <= 0) break
                     try {
@@ -348,8 +352,10 @@ private fun Bundle.appSource(): MiuiClipboardSource? = getString(SOURCE_PACKAGE)
 internal fun clipboardAppIcon(context: Context, pkg: String): ByteArray? =
     context.contentResolver.call(providerUri, GET_ICON, pkg, null)?.getByteArray(SOURCE_ICON)
 
-internal fun lookupClipboardAppSource(context: Context, time: Long): MiuiClipboardSource? =
-    context.contentResolver.call(providerUri, TAKE_SOURCE, time.toString(), null)?.appSource()
+internal fun lookupClipboardAppSource(context: Context, time: Long, wait: Boolean = true): MiuiClipboardSource? {
+    val options = if (wait) null else Bundle().apply { putBoolean(NO_WAIT, true) }
+    return context.contentResolver.call(providerUri, TAKE_SOURCE, time.toString(), options)?.appSource()
+}
 
 private fun ContentProvider.isDefaultImeCaller(imePackage: String): Boolean =
     callingPackage == imePackage && context?.contentResolver?.let {

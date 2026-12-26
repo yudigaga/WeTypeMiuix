@@ -3,6 +3,8 @@ package local.wetypemiuix.hook
 import android.content.Context
 import android.content.SharedPreferences
 import android.media.SoundPool
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import android.view.MotionEvent
@@ -12,6 +14,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.roundToInt
@@ -25,13 +28,14 @@ internal fun installFeedbackHooks(
     api: XposedInterface,
     loader: ClassLoader,
     preferences: SharedPreferences,
+    context: Context,
 ) {
     val feedback = Class.forName("com.tencent.wetype.plugin.hld.utils.h1", false, loader)
     val playSound = feedback.getDeclaredMethod(
         "p3", Context::class.java, Int::class.java, Int::class.java, Float::class.java,
     )
     val playVibration = feedback.getDeclaredMethod("n3", View::class.java)
-    val samples by lazy { KeySoundSamples(api, preferences) }
+    val samples = KeySoundSamples(api, preferences, context)
 
     api.hook(playSound).intercept { chain ->
         val percent = preferences.getInt(Settings.KEY_SOUND, Settings.DEFAULT_PERCENT)
@@ -56,7 +60,7 @@ internal fun installFeedbackHooks(
         }
         if (sample != null) {
             val revision = preferences.getInt(Settings.KEY_SOUND_REVISION, 0)
-            if (samples.play(chain.args[0] as Context, sample, revision, volume)) return@intercept null
+            if (samples.play(sample, style, revision, volume)) return@intercept null
         }
 
         val replacement = if (path in SOUND_CLICK..SOUND_CLICK_NEO9) {
@@ -161,48 +165,82 @@ private enum class Sample(val frequencyHz: Int, val decayMs: Int) {
     Imported(0, 0),
 }
 
-private class KeySoundSamples(private val api: XposedInterface, private val preferences: SharedPreferences) {
-    private data class Load(val id: Int, var ready: Boolean = false)
+internal fun soundBankId(style: Int, revision: Int): Int = when (style) {
+    4 -> -1
+    Settings.SOUND_IMPORTED -> revision.coerceAtLeast(0)
+    else -> 0
+}
 
-    private val loads = mutableMapOf<Sample, Load>()
-    private var importedRevision = 0
-    private val pool = SoundPool.Builder()
-        .setMaxStreams(5)
-        .setAudioAttributes(keyboardFeedbackAudioAttributes)
-        .build()
+private class KeySoundSamples(
+    private val api: XposedInterface,
+    private val preferences: SharedPreferences,
+    private val context: Context,
+) : SharedPreferences.OnSharedPreferenceChangeListener {
+    private val worker by lazy {
+        Handler(HandlerThread("WeTypeKeySound").apply { start() }.looper)
+    }
+    private class Bank(val id: Int) {
+        val ready = ConcurrentHashMap<Sample, Int>()
+        lateinit var pool: SoundPool
+    }
+    @Volatile private var selected: Bank? = null
 
     init {
-        pool.setOnLoadCompleteListener { _, id, status ->
-            synchronized(this) {
-                val sample = loads.entries.firstOrNull { it.value.id == id } ?: return@synchronized
-                sample.value.ready = status == 0
-                if (status != 0) api.moduleLog(preferences, Log.WARN, "Could not decode key sound ${sample.key} (status $status)")
+        preferences.registerOnSharedPreferenceChangeListener(this)
+        onSharedPreferenceChanged(preferences, null)
+    }
+
+    override fun onSharedPreferenceChanged(prefs: SharedPreferences, key: String?) {
+        if (key == null || key == Settings.KEY_SOUND_STYLE || key == Settings.KEY_SOUND_REVISION) {
+            select(soundBankId(prefs.getInt(Settings.KEY_SOUND_STYLE, 0), prefs.getInt(Settings.KEY_SOUND_REVISION, 0)))
+        }
+    }
+
+    @Synchronized
+    private fun select(id: Int) {
+        val old = selected
+        if ((old?.id ?: 0) == id) return
+        val bank = if (id == 0) null else Bank(id)
+        selected = bank
+        worker.post {
+            old?.pool?.release()
+            if (bank == null) return@post
+            bank.pool = SoundPool.Builder().setMaxStreams(5).setAudioAttributes(keyboardFeedbackAudioAttributes).build()
+            if (selected !== bank) return@post
+            val pending = mutableMapOf<Int, Sample>()
+            bank.pool.setOnLoadCompleteListener { _, sound, status ->
+                val sample = pending.remove(sound) ?: return@setOnLoadCompleteListener
+                if (selected !== bank) return@setOnLoadCompleteListener
+                if (status == 0) bank.ready[sample] = sound
+                else api.moduleLog(preferences, Log.WARN, "Could not decode key sound $sample (status $status)")
+            }
+            for (sample in Sample.entries) {
+                if (selected !== bank) break
+                if ((sample == Sample.Imported) != (id > 0)) continue
+                val sound = bank.load(sample)
+                if (sound != 0) pending[sound] = sample
             }
         }
     }
 
     @Synchronized
-    fun play(context: Context, sample: Sample, revision: Int, volume: Float): Boolean {
-        if (sample == Sample.Imported) {
-            if (revision <= 0) return false
-            if (importedRevision != revision) {
-                loads.remove(sample)?.let { if (it.id != 0) pool.unload(it.id) }
-                importedRevision = revision
-            }
-        }
-        val load = loads.getOrPut(sample) { Load(load(context, sample, revision)) }
-        return load.ready && pool.play(load.id, volume, volume, 0, 0, 1f) != 0
+    fun play(sample: Sample, style: Int, revision: Int, volume: Float): Boolean {
+        val id = soundBankId(style, revision)
+        if (selected?.id != id) select(id)
+        val bank = selected ?: return false
+        val sound = bank.ready[sample] ?: return false
+        return bank.pool.play(sound, volume, volume, 0, 0, 1f) != 0
     }
 
-    private fun load(context: Context, sample: Sample, revision: Int): Int = try {
+    private fun Bank.load(sample: Sample): Int = try {
         if (sample == Sample.Imported) {
-            api.openRemoteFile(Settings.customSoundName(revision)).use(::loadDescriptor)
+            api.openRemoteFile(Settings.customSoundName(id)).use { loadDescriptor(it) }
         } else {
             val cache = context.createDeviceProtectedStorageContext().cacheDir
             val file = File.createTempFile("wetype-key-", ".wav", cache)
             try {
                 file.writeBytes(synthesizeTileClick(sample))
-                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use(::loadDescriptor)
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { loadDescriptor(it) }
             } finally {
                 file.delete()
             }
@@ -215,7 +253,7 @@ private class KeySoundSamples(private val api: XposedInterface, private val pref
         0
     }
 
-    private fun loadDescriptor(descriptor: ParcelFileDescriptor): Int {
+    private fun Bank.loadDescriptor(descriptor: ParcelFileDescriptor): Int {
         val length = descriptor.statSize
         return if (length in 45..MAX_SAMPLE_BYTES) {
             pool.load(descriptor.fileDescriptor, 0L, length, 1)

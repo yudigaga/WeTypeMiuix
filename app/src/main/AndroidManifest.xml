@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.VIBRATE" />
+    <permission android:name="${applicationId}.permission.QUERY_HOOKS" android:protectionLevel="signature" />
+    <uses-permission android:name="${applicationId}.permission.QUERY_HOOKS" />
     <queries>
         <package android:name="com.tencent.wetype" />
         <package android:name="com.miui.phrase" />

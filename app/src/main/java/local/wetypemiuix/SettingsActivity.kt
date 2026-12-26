@@ -148,6 +148,13 @@ private fun SettingsScreen(state: SettingsState, module: ModuleApplication) {
         }
     }
 
+    LaunchedEffect(state.applyHint) {
+        state.applyHint?.let {
+            Toast.makeText(module, it, Toast.LENGTH_LONG).show()
+            module.clearApplyHint()
+        }
+    }
+
     fun navigate(to: SettingsDestination) {
         selectedDestination = to
         feature = null
@@ -230,6 +237,7 @@ private fun SettingsScreen(state: SettingsState, module: ModuleApplication) {
                             null -> when (destination) {
                                 SettingsDestination.Home -> {
                                     FrameworkCard(state, module::reconnect)
+                                    RuntimeStatusCard(module, connected)
                                     MaintenanceCard(
                                         restarting = restarting,
                                         launcherHidden = launcherHidden,
@@ -239,7 +247,6 @@ private fun SettingsScreen(state: SettingsState, module: ModuleApplication) {
                                     )
                                 }
                                 SettingsDestination.Theme -> {
-                                    KeyboardAppearancePreview(draft)
                                     AppearancePanel(draft, { draft = it }, editable)
                                 }
                                 SettingsDestination.Features -> FeatureList { feature = it }

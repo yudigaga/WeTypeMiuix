@@ -28,6 +28,16 @@ private const val MAX_PNG_BYTES = 2_000_000
 private val installedManagers = ConcurrentHashMap.newKeySet<Class<*>>()
 private val installedMetadataChecks = ConcurrentHashMap.newKeySet<Class<*>>()
 private val installedModels = ConcurrentHashMap.newKeySet<Class<*>>()
+private val nativeThumbnails = ThreadLocal<Boolean>()
+
+internal fun <T> readWithOriginalThumbnails(block: () -> T): T {
+    nativeThumbnails.set(true)
+    return try {
+        block()
+    } finally {
+        nativeThumbnails.remove()
+    }
+}
 private val thumbnailCache = object : LinkedHashMap<String, String>(8, 0.75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 8
 }
@@ -130,7 +140,7 @@ private fun XposedInterface.installThumbnailCompatibility(owner: Class<*>): Bool
         val setContent = owner.getDeclaredMethod("setContent", String::class.java)
         hook(fromJson).intercept { chain ->
             val result = chain.proceed()
-            if (result != null && owner.isInstance(result)) {
+            if (nativeThumbnails.get() != true && result != null && owner.isInstance(result)) {
                 try {
                     val content = getContent.invoke(result) as? String
                     if (!content.isNullOrEmpty()) {
@@ -164,6 +174,7 @@ internal fun refreshLocalClipboardTimes(history: String, now: Long): String {
 }
 
 internal fun rewriteWebpThumbnails(content: String, convert: (ByteArray) -> ByteArray?): String {
+    if (!content.contains("thumbImage")) return content
     val array = try {
         JSONArray(content)
     } catch (_: Exception) {

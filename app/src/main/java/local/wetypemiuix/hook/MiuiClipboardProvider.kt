@@ -9,6 +9,7 @@ import android.util.Log
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.error.HookFailedError
 import java.lang.reflect.Modifier
+import local.wetypemiuix.Settings
 import org.json.JSONArray
 import org.json.JSONObject
 import org.luckypray.dexkit.DexKitBridge
@@ -16,7 +17,6 @@ import org.luckypray.dexkit.DexKitBridge
 private const val INPUT_PROVIDER = "com.miui.provider.InputProvider"
 private const val CLIPBOARD_MODEL = "com.miui.inputmethod.ClipboardContentModel"
 private const val CLIPBOARD_MANAGER = "com.miui.inputmethod.MiuiClipboardManager"
-private const val MAX_CLIPBOARD_ENTRIES = 200
 private const val TAG = "WeTypeMiuix"
 
 private data class ProviderMethods(
@@ -35,7 +35,9 @@ internal fun XposedInterface.installMiuiClipboardProvider(
     } catch (error: ClassNotFoundException) {
         log(Log.WARN, TAG, "MIUI clipboard app source model was not found", error)
     }
-    installClipboardBatchRetentionHook(loader)
+    val preferences = getRemotePreferences(Settings.GROUP)
+    val capacity = { preferences.clipboardCapacity(Settings.KEY_SYSTEM_CAPACITY) }
+    if (installClipboardBatchRetentionHook(loader, capacity)) HookReporter.ready(HookFeature.Sync)
     try {
         System.loadLibrary("dexkit")
         val methods = DexKitBridge.create(sourceDir).use { bridge ->
@@ -70,11 +72,14 @@ internal fun XposedInterface.installMiuiClipboardProvider(
             log(Log.WARN, TAG, "MIUI clipboard package validation method was not found")
         } else {
             installClipboardValidationHook(methods.validation, targetImePackage)
+            HookReporter.ready(HookFeature.Provider)
         }
         if (methods.retentionWrite == null) {
             log(Log.WARN, TAG, "MIUI clipboard retention write method was not found")
         } else {
-            installClipboardRetentionWriteHook(methods.retentionWrite)
+            if (installClipboardRetentionWriteHook(methods.retentionWrite, capacity = capacity)) {
+                HookReporter.ready(HookFeature.Retention)
+            }
         }
     } catch (error: ReflectiveOperationException) {
         log(Log.WARN, TAG, "MIUI clipboard hooks could not be resolved", error)
@@ -127,7 +132,8 @@ private data class ClipboardStorageAccess(
 internal fun XposedInterface.installClipboardRetentionWriteHook(
     retentionWrite: java.lang.reflect.Method,
     loader: ClassLoader = retentionWrite.declaringClass.classLoader ?: ClassLoader.getSystemClassLoader(),
-) {
+    capacity: () -> Int = { Settings.DEFAULT_CAPACITY },
+): Boolean {
     val storage = try {
         resolveClipboardStorage(retentionWrite, loader)
     } catch (error: ReflectiveOperationException) {
@@ -139,7 +145,7 @@ internal fun XposedInterface.installClipboardRetentionWriteHook(
         if (existing.isNullOrEmpty()) return@intercept chain.proceed()
         if (storage != null) {
             try {
-                val expanded = mergeClipboardHistory(chain, existing, storage, MAX_CLIPBOARD_ENTRIES)
+                val expanded = mergeClipboardHistory(chain, existing, storage, capacity())
                 if (expanded != null) return@intercept expanded
             } catch (error: Exception) {
                 log(Log.WARN, TAG, "MIUI clipboard expanded history could not be written", error)
@@ -156,9 +162,13 @@ internal fun XposedInterface.installClipboardRetentionWriteHook(
         if (arguments == null) chain.proceed() else chain.proceed(arguments)
     }
     log(Log.INFO, TAG, "Installed MIUI clipboard retention and capacity hook")
+    return storage != null
 }
 
-internal fun XposedInterface.installClipboardBatchRetentionHook(loader: ClassLoader) {
+internal fun XposedInterface.installClipboardBatchRetentionHook(
+    loader: ClassLoader,
+    capacity: () -> Int = { Settings.DEFAULT_CAPACITY },
+): Boolean {
     try {
         val manager = Class.forName(CLIPBOARD_MANAGER, false, loader)
         val model = Class.forName(CLIPBOARD_MODEL, false, loader)
@@ -184,7 +194,7 @@ internal fun XposedInterface.installClipboardBatchRetentionHook(loader: ClassLoa
                 val entries = combined.sortedByDescending { time.invoke(it) as Long }
                     .asSequence().filter {
                         keepTemporary || isTemp.invoke(it) != true || deviceId.isNullOrEmpty() || device.invoke(it) != deviceId
-                    }.take(MAX_CLIPBOARD_ENTRIES)
+                    }.take(capacity())
                 JSONArray().apply {
                     entries.forEach { put(toJson.invoke(it) as JSONObject) }
                 }.toString()
@@ -195,6 +205,7 @@ internal fun XposedInterface.installClipboardBatchRetentionHook(loader: ClassLoa
             merged ?: chain.proceed()
         }
         log(Log.INFO, TAG, "Installed MIUI clipboard sync retention hook")
+        return true
     } catch (error: ReflectiveOperationException) {
         log(Log.WARN, TAG, "MIUI clipboard sync merge method was not found", error)
     } catch (error: LinkageError) {
@@ -202,6 +213,7 @@ internal fun XposedInterface.installClipboardBatchRetentionHook(loader: ClassLoa
     } catch (error: HookFailedError) {
         log(Log.WARN, TAG, "MIUI clipboard sync retention hook could not be installed", error)
     }
+    return false
 }
 
 private fun resolveClipboardStorage(
@@ -235,12 +247,16 @@ private fun XposedInterface.mergeClipboardHistory(
     val remaining = oldModels.filterNotNull().toMutableList().apply { remove(newModel) }
     val ordered = listOf(newModel) + remaining
     val retained = ordered.take(capacity)
+    val serialized = JSONArray().apply {
+        retained.forEach { model -> put(storage.toJson.invoke(model) as JSONObject) }
+    }.toString()
     val context = chain.getArg(0) as? Context
     val database = chain.getArg(1) as? SQLiteDatabase
-    if (context != null && database != null) {
+    if (ordered.size > capacity && context != null && database != null) {
+        val referenced = retained.flatMapTo(mutableSetOf()) { attachmentUris(storage.getContent.invoke(it) as? String) }
         for (model in ordered.drop(capacity)) {
             val content = storage.getContent.invoke(model) as? String
-            if (content.isNullOrEmpty()) continue
+            if (content.isNullOrEmpty() || attachmentUris(content).any(referenced::contains)) continue
             try {
                 storage.deleteFile.invoke(null, context, content, database)
             } catch (error: Exception) {
@@ -248,7 +264,24 @@ private fun XposedInterface.mergeClipboardHistory(
             }
         }
     }
-    return JSONArray().apply {
-        retained.forEach { model -> put(storage.toJson.invoke(model) as JSONObject) }
-    }.toString()
+    return serialized
+}
+
+internal fun attachmentUris(content: String?): Set<String> {
+    if (content == null || !content.contains("fileUri")) return emptySet()
+    return try {
+        val items = JSONArray(content)
+        buildSet {
+            for (index in 0 until items.length()) {
+                val entry = when (val item = items.opt(index)) {
+                    is JSONObject -> item
+                    is String -> JSONObject(item)
+                    else -> continue
+                }
+                entry.optString("fileUri").takeIf(String::isNotBlank)?.let(::add)
+            }
+        }
+    } catch (_: org.json.JSONException) {
+        emptySet()
+    }
 }

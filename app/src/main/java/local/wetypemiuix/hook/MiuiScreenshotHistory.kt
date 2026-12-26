@@ -109,29 +109,40 @@ private class ScreenshotHistoryBinding(popup: Class<*>) {
         val clip = clipboard.primaryClip ?: return
         if (clip.description.timestamp != timestamp || retries.isPending(clip)) return
         val source = lookupClipboardAppSource(service.applicationContext, timestamp)
-        if (!isMiuiScreenshotClip(clip, timestamp, source?.packageName)) return
+        if (source == null) {
+            retryPendingImage(nativeManager, clip) {
+                if (nativeTimestamp.getLong(null) < timestamp) nativeTimestamp.setLong(null, timestamp)
+            }
+            return
+        }
+        if (!isMiuiScreenshotClip(clip, timestamp, source.packageName)) return
         if (processScreenshot(nativeManager, clip) && nativeTimestamp.getLong(null) < timestamp) {
             nativeTimestamp.setLong(null, timestamp)
         }
     }
 
     fun retryPendingImage(nativeManager: Any, clip: ClipData, onProcessed: () -> Unit) {
-        if (clip.itemCount != 1) return
+        if (clip.itemCount != 1 || !isMiuiScreenshotDescription(clip.description)) return
         val uri = clip.getItemAt(0).uri?.takeIf { it.authority?.substringAfter('@') == MediaStore.AUTHORITY } ?: return
         val ime = (managerService.get(nativeManager) as? InputMethodService)?.takeIf { it.isDefaultIme() } ?: return
         val timestamp = clip.description.timestamp
-        val source = lookupClipboardAppSource(ime.applicationContext, timestamp)
-        if (!isMiuiScreenshotClip(clip, timestamp, source?.packageName)) return
-
         val managerRef = WeakReference(nativeManager)
         val imeRef = WeakReference(ime)
+        var verifiedSource: String? = null
         retries.schedule(clip) {
             val activeManager = managerRef.get()
             val activeIme = imeRef.get()
             try {
-                if (activeManager == null || activeIme == null || manager.get(null) !== activeManager || !activeIme.isDefaultIme()) {
+                if (activeManager == null || activeIme == null || manager.get(null) !== activeManager ||
+                    managerService.get(activeManager) !== activeIme || !activeIme.isDefaultIme()
+                ) {
                     true
                 } else {
+                    // The system sends source metadata asynchronously, sometimes after the first clipboard read.
+                    val source = verifiedSource ?: lookupClipboardAppSource(activeIme.applicationContext, timestamp, wait = false)
+                        ?.packageName ?: return@schedule false
+                    if (!isMiuiScreenshotClip(clip, timestamp, source) || clip.getItemAt(0).uri != uri) return@schedule true
+                    verifiedSource = source
                     // MediaStore may publish the original item after the clipboard change has already arrived.
                     (activeIme.canOpenImage(uri) && processScreenshot(activeManager, clip)).also { processed ->
                         if (processed) onProcessed()
