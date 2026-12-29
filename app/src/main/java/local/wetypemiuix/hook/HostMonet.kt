@@ -106,31 +106,33 @@ private class HostMonetColors(private val skin: HostMonetSkin, private val asset
         return assets.color(if (light != dark && skin.night(resources, theme)) dark else light)
     }
 
-    fun replaceDrawable(resources: Resources, id: Int, theme: Resources.Theme?): Drawable? {
-        val replacement = weTypeMonetDrawable(id)
+    private fun replaceDrawable(resources: Resources, id: Int, key: Int, theme: Resources.Theme?): Drawable? {
+        val replacement = weTypeMonetDrawable(key)
         if (replacement == 0 || !isHostResource(resources, id)) return null
         val drawable = assets.drawable(replacement) ?: return null
-        if (id == 0x7f0801c0 || id == 0x7f0801c1) {
+        if (key == 0x7f0801c0 || key == 0x7f0801c1) {
             val role = if (skin.night(resources, theme)) MonetToneRole.OnSurfaceDark else MonetToneRole.OnSurfaceLight
             drawable.setTint(assets.color(role))
         }
         return drawable
     }
 
-    fun drawable(resources: Resources, id: Int, theme: Resources.Theme?, original: () -> Any?): Any? {
+    fun drawable(resources: Resources, id: Int, theme: Resources.Theme?, version: WeTypeVersion, original: () -> Any?): Any? {
+        val key = version.monetDrawableKey(id)
+        if (key == 0) return original()
         val previous = loadingDrawable.get()
         if (previous == id) return original()
         loadingDrawable.set(id)
         return try {
-            replaceDrawable(resources, id, theme) ?: tintDrawable(resources, id, theme, original())
+            replaceDrawable(resources, id, key, theme) ?: tintDrawable(resources, id, key, theme, original())
         } finally {
             if (previous == null) loadingDrawable.remove() else loadingDrawable.set(previous)
         }
     }
 
-    fun tintDrawable(resources: Resources, id: Int, theme: Resources.Theme?, value: Any?): Any? {
+    private fun tintDrawable(resources: Resources, id: Int, key: Int, theme: Resources.Theme?, value: Any?): Any? {
         val drawable = value as? Drawable ?: return value
-        val frosted = when (id) {
+        val frosted = when (key) {
             0x7f080316, 0x7f080382 -> MonetToneRole.SecondaryContainerLight
             0x7f080317, 0x7f080383 -> MonetToneRole.SecondaryContainerDark
             else -> null
@@ -145,7 +147,7 @@ private class HostMonetColors(private val skin: HostMonetSkin, private val asset
             gradient.colors = IntArray(stops.size) { index -> tintMonetFrostedStop(stops[index], tone, night) }
             return gradient
         }
-        val deck = when (id) {
+        val deck = when (key) {
             0x7f080318, 0x7f080384, 0x7f080386, 0x7f080388 -> MonetToneRole.SurfaceContainerLight
             0x7f080319, 0x7f080385, 0x7f080387, 0x7f080389 -> MonetToneRole.SurfaceContainerDark
             else -> null
@@ -164,7 +166,7 @@ private class HostMonetColors(private val skin: HostMonetSkin, private val asset
             }
             return tinted
         }
-        if (id == 0x7f0800a5 && drawable is GradientDrawable && isHostResource(resources, id)) {
+        if (key == 0x7f0800a5 && drawable is GradientDrawable && isHostResource(resources, id)) {
             val color = if (Build.VERSION.SDK_INT >= 34) {
                 try {
                     assets.paletteResources().getColor(android.R.color.system_primary_fixed_dim, null)
@@ -174,7 +176,7 @@ private class HostMonetColors(private val skin: HostMonetSkin, private val asset
             } else assets.color(MonetToneRole.PrimaryDark)
             return (drawable.mutate() as GradientDrawable).apply { setColor(color) }
         }
-        val foreground = when (id) {
+        val foreground = when (key) {
             0x7f0801c0, 0x7f0801c1 -> if (skin.night(resources, theme)) MonetToneRole.OnSurfaceDark else MonetToneRole.OnSurfaceLight
             0x7f08015e, 0x7f0801c2, 0x7f0801c4, 0x7f0801c7, 0x7f0801c9, 0x7f0801cb,
             0x7f0801d2, 0x7f08020f, 0x7f0802d1 -> MonetToneRole.OnSurfaceLight
@@ -190,6 +192,7 @@ private class HostMonetColors(private val skin: HostMonetSkin, private val asset
 
 internal fun XposedInterface.installMonetResourceColors(
     loader: ClassLoader,
+    version: WeTypeVersion,
     preferences: SharedPreferences,
     assets: HostMonetAssets,
 ) {
@@ -284,14 +287,14 @@ internal fun XposedInterface.installMonetResourceColors(
         val resources = chain.thisObject as Resources
         val id = chain.getArg(0) as Int
         val theme = chain.getArg(1) as? Resources.Theme
-        colors.drawable(resources, id, theme) { chain.proceed() }
+        colors.drawable(resources, id, theme, version) { chain.proceed() }
     }
     hook(Resources::class.java.getMethod("getDrawableForDensity", int, int, themeType)).intercept { chain ->
         if (!enabled()) return@intercept chain.proceed()
         val resources = chain.thisObject as Resources
         val id = chain.getArg(0) as Int
         val theme = chain.getArg(2) as? Resources.Theme
-        colors.drawable(resources, id, theme) { chain.proceed() }
+        colors.drawable(resources, id, theme, version) { chain.proceed() }
     }
     val drawableHelper = Class.forName("com.tencent.wetype.skin.utils.e", false, loader)
     hook(drawableHelper.getDeclaredMethod("a", Context::class.java, int)).intercept { chain ->
@@ -299,21 +302,20 @@ internal fun XposedInterface.installMonetResourceColors(
         val context = chain.getArg(0) as Context
         val id = chain.getArg(1) as Int
         val theme = skin.theme()
-        colors.drawable(context.resources, id, theme) { chain.proceed() }
+        colors.drawable(context.resources, id, theme, version) { chain.proceed() }
     }
 
-    val ui = Class.forName("com.tencent.wetype.plugin.hld.utils.l1", false, loader)
-    for (method in listOf(
-        ui.getDeclaredMethod("W", Context::class.java, int),
-        ui.getDeclaredMethod("X", Context::class.java, int),
-        ui.getDeclaredMethod("Y", Context::class.java, String::class.java, String::class.java),
-    )) {
+    val ui = Class.forName(version.metricsClass, false, loader)
+    val attributeColor = ui.getDeclaredMethod(version.select("W", "Y"), Context::class.java, int)
+    val resourceColor = ui.getDeclaredMethod(version.select("X", "Z"), Context::class.java, int)
+    val namedColor = ui.getDeclaredMethod(version.select("Y", "a0"), Context::class.java, String::class.java, String::class.java)
+    for (method in listOf(attributeColor, resourceColor, namedColor)) {
         hook(method).intercept { chain ->
             if (!enabled()) return@intercept chain.proceed()
             val context = chain.getArg(0) as Context
-            val color = when (method.name) {
-                "W" -> skin.theme()?.let { theme -> colors.forAttribute(theme, chain.getArg(1) as Int) }
-                "X" -> colors.forResource(context.resources, chain.getArg(1) as Int)
+            val color = when (method) {
+                attributeColor -> skin.theme()?.let { theme -> colors.forAttribute(theme, chain.getArg(1) as Int) }
+                resourceColor -> colors.forResource(context.resources, chain.getArg(1) as Int)
                 else -> {
                     val raw = chain.getArg(1) as? String ?: return@intercept chain.proceed()
                     when {
@@ -331,10 +333,15 @@ internal fun XposedInterface.installMonetResourceColors(
     }
 }
 
-internal fun XposedInterface.installMonetInputInsetFill(loader: ClassLoader, preferences: SharedPreferences, assets: HostMonetAssets) {
+internal fun XposedInterface.installMonetInputInsetFill(
+    loader: ClassLoader,
+    version: WeTypeVersion,
+    preferences: SharedPreferences,
+    assets: HostMonetAssets,
+) {
     val skin = HostMonetSkin(loader)
     val service = Class.forName("com.tencent.wetype.plugin.hld.WxHldService", false, loader)
-    val setFill = service.getDeclaredMethod("q1")
+    val setFill = service.getDeclaredMethod(version.select("q1", "r1"))
     val insetDrawable = service.getDeclaredField("u").apply { isAccessible = true }
     val paintField = insetDrawable.type.getDeclaredField("a").apply { isAccessible = true }
     val setColor = insetDrawable.type.getDeclaredMethod("a", Int::class.javaPrimitiveType)

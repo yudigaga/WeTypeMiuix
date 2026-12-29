@@ -12,7 +12,11 @@ private const val TEXT_RECORD = 0L
 private const val IMAGE_RECORD = 1L
 private const val CLIPBOARD_HOST = "com.tencent.wetype.plugin.hld"
 
-internal fun XposedInterface.installWeTypeClipboardRetention(loader: ClassLoader, preferences: SharedPreferences): Boolean {
+internal fun XposedInterface.installWeTypeClipboardRetention(
+    loader: ClassLoader,
+    version: WeTypeVersion,
+    preferences: SharedPreferences,
+): Boolean {
     val hooks = mutableListOf<XposedInterface.HookHandle>()
     try {
         val manager = Class.forName("$CLIPBOARD_HOST.clipboard.B", false, loader)
@@ -20,16 +24,16 @@ internal fun XposedInterface.installWeTypeClipboardRetention(loader: ClassLoader
         val dao = Class.forName("$CLIPBOARD_HOST.dao.b", false, loader)
         val limit = Class.forName("$CLIPBOARD_HOST.model.l0\$d", false, loader)
         val candidate = Class.forName("$CLIPBOARD_HOST.candidate.a0", false, loader)
-        val callback = Class.forName("wc.l", false, loader)
+        val callback = Class.forName(version.select("wc.l", "xc.l"), false, loader)
         val time = Long::class.javaPrimitiveType!!
         val boolean = Boolean::class.javaPrimitiveType!!
 
         val source = model.getDeclaredMethod("n")
         val type = model.getDeclaredMethod("q")
-        val cutoff = candidate.getDeclaredMethod("F")
-        val loadHistory = manager.getDeclaredMethod("A", boolean, callback)
-        val cleanup = manager.getDeclaredMethod("u", boolean)
-        val selectLocalText = manager.getDeclaredMethod("z", List::class.java)
+        val cutoff = candidate.getDeclaredMethod(version.select("F", "H"))
+        val loadHistory = manager.getDeclaredMethod(version.select("A", "C"), boolean, callback)
+        val cleanup = manager.getDeclaredMethod(version.select("u", "w"), boolean)
+        val selectLocalText = manager.getDeclaredMethod(version.select("z", "B"), List::class.java)
         val countRecords = dao.getDeclaredMethod("n", time)
         val maxRecords = limit.getDeclaredMethod("a")
         val expirationQueries = listOf(

@@ -2,11 +2,11 @@ package local.wetypemiuix.hook
 
 import local.wetypemiuix.SwipeDoublePinScheme
 
-internal class WeTypeDoublePinScheme(loader: ClassLoader) {
+internal class WeTypeDoublePinScheme(loader: ClassLoader, version: WeTypeVersion) {
     private val reader by lazy {
         try {
-            val hostSettings = Class.forName("com.tencent.wetype.plugin.hld.utils.h1", false, loader)
-            hostSettings.getField("a") to hostSettings.getMethod("X")
+            val hostSettings = Class.forName(version.settingsClass, false, loader)
+            hostSettings.getField("a") to hostSettings.getMethod(version.select("X", "Y"))
         } catch (_: ReflectiveOperationException) {
             null
         } catch (_: LinkageError) {

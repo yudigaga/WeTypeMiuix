@@ -63,7 +63,7 @@
     <string name="framework_enable_hint">在 LSPosed 中启用此模块、勾选系统框架、小米短语与微信输入法作用域，然后重新打开设置。</string>
     <string name="preferences_unavailable">无法读取模块设置</string>
     <string name="preferences_retry_hint">请确认设备已解锁，且框架支持远程偏好。</string>
-    <string name="target_version">适配微信输入法 4.0.2（60201）</string>
+    <string name="target_version">适配微信输入法 4.0.2、4.0.5（60201）</string>
     <string name="appearance">外观</string>
     <string name="feedback">触感音效</string>
     <string name="gestures">按键手势</string>

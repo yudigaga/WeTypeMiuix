@@ -30,8 +30,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import local.wetypemiuix.hook.HOOK_QUERY
-import local.wetypemiuix.hook.HOST_VERSION
 import local.wetypemiuix.hook.HookFeature
+import local.wetypemiuix.hook.WeTypeVersion
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -83,7 +83,8 @@ private suspend fun Context.queryHooks(pkg: String): Int = withTimeoutOrNull(150
 private suspend fun Context.readRuntimeStatus(service: XposedService?): RuntimeStatus = withContext(Dispatchers.IO) {
     val host = try {
         val info = packageManager.getPackageInfo(Target.WeType.pkg, 0)
-        val match = if (info.longVersionCode == HOST_VERSION) "版本匹配" else "当前版本未适配"
+        val version = WeTypeVersion.resolve(info.versionName, info.longVersionCode)
+        val match = if (version != null) "版本匹配" else "当前版本未适配"
         "微信输入法 ${info.versionName}（${info.longVersionCode}）· $match"
     } catch (_: PackageManager.NameNotFoundException) {
         "未检测到微信输入法"

@@ -13,7 +13,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import local.wetypemiuix.BuildConfig
 
-internal const val HOST_VERSION = 60201L
 internal const val HOOK_QUERY = "${BuildConfig.APPLICATION_ID}.QUERY_HOOKS.${BuildConfig.VERSION_CODE}"
 private const val QUERY_PERMISSION = "${BuildConfig.APPLICATION_ID}.permission.QUERY_HOOKS"
 

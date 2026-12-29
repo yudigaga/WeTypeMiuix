@@ -41,6 +41,7 @@ private val link = Regex("(?:https?://|www\\.)\\S+", RegexOption.IGNORE_CASE)
 
 internal fun XposedInterface.installWeTypeClipboardPanel(
     loader: ClassLoader,
+    version: WeTypeVersion,
     currentService: () -> InputMethodService?,
     preferences: SharedPreferences,
     panels: NativePanels,
@@ -50,7 +51,7 @@ internal fun XposedInterface.installWeTypeClipboardPanel(
 ): Boolean {
     val hooks = mutableListOf<XposedInterface.HookHandle>()
     try {
-        val binding = WeTypeHistoryBinding(loader)
+        val binding = WeTypeHistoryBinding(loader, version)
         val byPage = WeakHashMap<Any, WeakReference<WeTypeHistoryPanel>>()
         val byScroll = WeakHashMap<View, WeakReference<WeTypeHistoryPanel>>()
         val synthetic = java.util.Collections.synchronizedMap(WeakHashMap<Any, WeTypeClipboardAttachment>())
@@ -87,6 +88,11 @@ internal fun XposedInterface.installWeTypeClipboardPanel(
             val clipboardTab = chain.getArg(0) == 0
             panel?.select(clipboardTab && binding.isClipboardEnabled())
             chain.proceed()
+        }
+        intercept(binding.updateActions) { chain ->
+            val result = chain.proceed()
+            byPage[binding.actionsPage.get(chain.thisObject)]?.get()?.hideOriginalClear()
+            result
         }
         intercept(binding.exit) { chain ->
             byPage[chain.thisObject]?.get()?.select(false)
@@ -182,7 +188,7 @@ internal fun XposedInterface.installWeTypeClipboardPanel(
     return false
 }
 
-private class WeTypeHistoryBinding(loader: ClassLoader) {
+private class WeTypeHistoryBinding(loader: ClassLoader, version: WeTypeVersion) {
     private val page = loader.loadClass("$HLD.keyboard.S15CustomPhraseAndClipboardKeyboard")
     private val list = loader.loadClass("$HLD.clipboard.ImeClipboardScrollView")
     private val model = loader.loadClass("$HLD.clipboard.C")
@@ -190,7 +196,7 @@ private class WeTypeHistoryBinding(loader: ClassLoader) {
     private val holder = loader.loadClass("$HLD.clipboard.z")
     private val enabledType = loader.loadClass("$HLD.candidate.a0")
     private val enabledManager = enabledType.getField("a")
-    private val enabled = enabledType.method("O")
+    private val enabled = enabledType.method(version.select("O", "Q"))
     private val int = Int::class.javaPrimitiveType!!
     private val bool = Boolean::class.javaPrimitiveType!!
     private val time = Long::class.javaPrimitiveType!!
@@ -199,6 +205,10 @@ private class WeTypeHistoryBinding(loader: ClassLoader) {
     val exit = page.method("f0")
     val showNativeEmpty = page.method("c1", bool)
     val scroll = page.method("getClipboardListContainerRv")
+    val clearButton = page.method("getCustom2BtnContainerFl")
+    private val actions = loader.loadClass("$HLD.keyboard.S15CustomPhraseAndClipboardKeyboard\$C")
+    val updateActions = actions.method("invokeSuspend", Any::class.java)
+    val actionsPage = actions.field("this\$0")
     val setList = list.method("setList", List::class.java)
     val nativeRows = list.field("n")
     val refresh = list.method("t")
@@ -254,13 +264,18 @@ private class WeTypeHistoryPanel(
     private val previews: WeTypeAttachmentThumbnails,
     private val synthetic: MutableMap<Any, WeTypeClipboardAttachment>,
 ) {
+    private val nativeClear = binding.clearButton.invoke(page) as View
     private val page = WeakReference(page)
     val container = LinearLayout(scroll.context).apply { orientation = LinearLayout.VERTICAL }
-    private val toolbar = LinearLayout(scroll.context).apply { gravity = Gravity.CENTER_VERTICAL }
+    private val toolbar = LinearLayout(scroll.context).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        setPaddingRelative(dp(6), 0, dp(6), 0)
+    }
     private val empty = textView(container, "剪贴板暂无内容").apply {
         gravity = Gravity.CENTER
         visibility = View.GONE
     }
+    private val clear = ClipboardActionButton(toolbar.context, empty.currentTextColor, ClipboardGlyph.Clear, "清空微信剪贴板")
     private var category: MiuiClipboardCategory? = null
     private var original: List<Any> = emptyList()
     private var texts: List<ClipboardEntry> = emptyList()
@@ -274,43 +289,62 @@ private class WeTypeHistoryPanel(
     private var searchVisible = false
 
     init {
-        container.addView(toolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, toolbar.dp(32)))
+        container.addView(toolbar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, toolbar.dp(36)))
         container.addView(empty, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, toolbar.dp(44)))
         container.visibility = View.GONE
+        clear.setOnClickListener {
+            if (active && canClear() && texts.isNotEmpty()) nativeClear.performClick()
+        }
         updateToolbar()
+    }
+
+    // WeType reveals this same action when the user expands its settings button.
+    fun hideOriginalClear() {
+        if (active) nativeClear.visibility = View.GONE
+    }
+
+    private fun canClear() = category == null && !marks.filtered
+
+    private fun updateClear() {
+        val visibility = if (canClear()) View.VISIBLE else View.GONE
+        if (clear.visibility != visibility) toolbar.animateClipboardChange()
+        clear.visibility = visibility
+        clear.isEnabled = texts.isNotEmpty()
+        clear.alpha = if (clear.isEnabled) 1f else 0.38f
     }
 
     private fun updateToolbar() {
         val mask = preferences.getInt(Settings.KEY_WETYPE_CLIPBOARD_FILTERS,
             preferences.getInt(Settings.KEY_MIUI_CLIPBOARD_FILTERS, MiuiClipboardCategory.ALL))
         val showSearch = !preferences.getBoolean(Settings.KEY_WETYPE_CLIPBOARD_HIDE_SEARCH, false)
-        if (mask == displayedMask && searchVisible == showSearch) return
+        if (mask == displayedMask && searchVisible == showSearch) {
+            updateClear()
+            return
+        }
         displayedMask = mask
         searchVisible = showSearch
         val choices = MiuiClipboardCategory.tabs(mask)
         if (category !in choices) category = null
         toolbar.removeAllViews()
-        val tabs = choices.map { value -> textView(toolbar, value?.label ?: "全部").apply { gravity = Gravity.CENTER } }
-        fun updateTabs() = tabs.forEachIndexed { index, tab ->
-            tab.isSelected = choices[index] == category
-            tab.alpha = if (tab.isSelected) 1f else 0.66f
+        val color = empty.currentTextColor
+        val tabs = ClipboardCategoryTabs(toolbar.context, choices, category, color, null) { filter ->
+            category = filter
+            refresh()
         }
-        tabs.forEachIndexed { index, tab ->
-            toolbar.addView(tab, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
-            tab.setOnClickListener {
-                category = choices[index]
-                updateTabs()
-                refresh()
-            }
-        }
+        toolbar.addView(tabs, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        val actions = ClipboardActionRow(toolbar.context, color)
         if (showSearch) {
-            val searchButton = ClipboardSearchButton(toolbar.context, tabs.first().currentTextColor)
+            val searchButton = ClipboardSearchButton(toolbar.context, color)
             searchButton.setOnClickListener { openSearch() }
-            toolbar.addView(searchButton, LinearLayout.LayoutParams(toolbar.dp(38), ViewGroup.LayoutParams.MATCH_PARENT))
+            actions.addAction(searchButton)
         }
-        val manage = clipboardManageButton(ime, tabs.first().currentTextColor, false, marks, ::all, ::projected, ::delete, ::refresh)
-        toolbar.addView(manage, LinearLayout.LayoutParams(toolbar.dp(42), ViewGroup.LayoutParams.MATCH_PARENT))
-        updateTabs()
+        actions.addAction(clipboardManageButton(ime, color, false, marks, ::all, ::projected, ::delete, ::refresh))
+        (clear.parent as? ViewGroup)?.removeView(clear)
+        actions.addAction(clear)
+        toolbar.addView(actions, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
+            marginStart = toolbar.dp(6)
+        })
+        updateClear()
     }
 
     fun setOriginal(value: List<Any>) {
@@ -320,6 +354,7 @@ private class WeTypeHistoryPanel(
             ClipboardEntry(record, if (link.containsMatchIn(content)) MiuiClipboardCategory.Link else MiuiClipboardCategory.Text,
                 content, binding.timestamp(record), origins.get(record), binding.identity(record))
         }
+        updateClear()
         updateSearch?.invoke()
     }
 
@@ -329,6 +364,7 @@ private class WeTypeHistoryPanel(
         texts.firstOrNull { it.record === record }?.let { marks.deleted(listOf(it)) }
         original = original.filterNot { it === record }
         texts = texts.filterNot { it.record === record }
+        updateClear()
         updateSearch?.invoke()
     }
 
@@ -350,6 +386,7 @@ private class WeTypeHistoryPanel(
         active = show
         container.visibility = if (show) View.VISIBLE else View.GONE
         if (!show) return
+        hideOriginalClear()
         val revision = ++generation
         original = emptyList()
         texts = emptyList()
@@ -437,7 +474,9 @@ private class WeTypeHistoryPanel(
             filters = arrayOf(InputFilter.LengthFilter(200))
         }
         val list = ListView(ime)
-        val popup = PopupWindow(content, ViewGroup.LayoutParams.MATCH_PARENT, content.dp(200), false)
+        val popup = PopupWindow(content, ViewGroup.LayoutParams.MATCH_PARENT, content.dp(200), false).apply {
+            animateClipboardPopup()
+        }
         val rows = ClipboardResults().apply { replace(marks.project(all())) }
         val adapter = object : BaseAdapter() {
             override fun getCount() = rows.visible.size

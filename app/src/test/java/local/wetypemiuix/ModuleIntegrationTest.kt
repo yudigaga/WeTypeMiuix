@@ -1,6 +1,7 @@
 package local.wetypemiuix
 
 import local.wetypemiuix.hook.HookFeature
+import local.wetypemiuix.hook.WeTypeVersion
 import local.wetypemiuix.hook.attachmentUris
 import local.wetypemiuix.hook.soundBankId
 import org.json.JSONArray
@@ -12,6 +13,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ModuleIntegrationTest {
+    @Test
+    fun hostVersionMatchesBothTheNameAndTheSharedCode() {
+        val old = requireNotNull(WeTypeVersion.resolve("4.0.2", 60201L))
+        val current = requireNotNull(WeTypeVersion.resolve("4.0.5", 60201L))
+        assertEquals(WeTypeVersion.V402, old)
+        assertEquals(WeTypeVersion.V405, current)
+        assertEquals("com.tencent.wetype.plugin.hld.utils.h1", old.settingsClass)
+        assertEquals("com.tencent.wetype.plugin.hld.utils.n1", current.settingsClass)
+        assertEquals("com.tencent.wetype.plugin.hld.utils.l1", old.metricsClass)
+        assertEquals("com.tencent.wetype.plugin.hld.utils.r1", current.metricsClass)
+        assertNull(WeTypeVersion.resolve("4.0.3", 60201L))
+        assertNull(WeTypeVersion.resolve("4.0.5", 60202L))
+        assertNull(WeTypeVersion.resolve(null, 60201L))
+    }
+
     @Test
     fun historyLimitsStayIndependentInBackups() {
         val original = KeyboardSettings.fromJson(JSONObject())

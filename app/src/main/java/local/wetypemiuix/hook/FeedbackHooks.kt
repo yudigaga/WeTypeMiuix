@@ -27,14 +27,20 @@ import local.wetypemiuix.playKeyboardHaptic
 internal fun installFeedbackHooks(
     api: XposedInterface,
     loader: ClassLoader,
+    version: WeTypeVersion,
     preferences: SharedPreferences,
     context: Context,
 ) {
-    val feedback = Class.forName("com.tencent.wetype.plugin.hld.utils.h1", false, loader)
+    val feedback = Class.forName(version.settingsClass, false, loader)
     val playSound = feedback.getDeclaredMethod(
-        "p3", Context::class.java, Int::class.java, Int::class.java, Float::class.java,
+        version.select("p3", "q3"), Context::class.java, Int::class.java, Int::class.java, Float::class.java,
     )
-    val playVibration = feedback.getDeclaredMethod("n3", View::class.java)
+    val playVibration = feedback.getDeclaredMethod(version.select("n3", "o3"), View::class.java)
+    val soundAction = version.select(2131821162, 2131821191)
+    val soundClick = version.select(2131821163, 2131821192)
+    val soundClickAndroid14 = version.select(2131821164, 2131821193)
+    val soundClickNeo9 = version.select(2131821165, 2131821194)
+    val soundDelete = version.select(2131821166, 2131821195)
     val samples = KeySoundSamples(api, preferences, context)
 
     api.hook(playSound).intercept { chain ->
@@ -50,9 +56,9 @@ internal fun installFeedbackHooks(
         val volume = (stockVolume * percent / Settings.DEFAULT_PERCENT).coerceIn(0f, 1f)
         val sample = when (style) {
             4 -> when (path) {
-                SOUND_ACTION -> Sample.MahjongAction
-                SOUND_DELETE -> Sample.MahjongDelete
-                in SOUND_CLICK..SOUND_CLICK_NEO9 -> Sample.MahjongClick
+                soundAction -> Sample.MahjongAction
+                soundDelete -> Sample.MahjongDelete
+                in soundClick..soundClickNeo9 -> Sample.MahjongClick
                 else -> null
             }
             Settings.SOUND_IMPORTED -> Sample.Imported
@@ -63,11 +69,11 @@ internal fun installFeedbackHooks(
             if (samples.play(sample, style, revision, volume)) return@intercept null
         }
 
-        val replacement = if (path in SOUND_CLICK..SOUND_CLICK_NEO9) {
+        val replacement = if (path in soundClick..soundClickNeo9) {
             when (style) {
-                1 -> SOUND_CLICK
-                2 -> SOUND_CLICK_ANDROID_14
-                3 -> SOUND_CLICK_NEO9
+                1 -> soundClick
+                2 -> soundClickAndroid14
+                3 -> soundClickNeo9
                 else -> path
             }
         } else {
@@ -92,7 +98,7 @@ internal fun installFeedbackHooks(
         }
     }
 
-    installReleaseVibration(api, loader, feedback, preferences)
+    installReleaseVibration(api, loader, version, feedback, preferences)
 }
 
 private class ReleaseVibration(val keyboard: View, val mode: Int, var played: Boolean = false)
@@ -100,6 +106,7 @@ private class ReleaseVibration(val keyboard: View, val mode: Int, var played: Bo
 private fun installReleaseVibration(
     api: XposedInterface,
     loader: ClassLoader,
+    version: WeTypeVersion,
     feedback: Class<*>,
     preferences: SharedPreferences,
 ) {
@@ -109,7 +116,7 @@ private fun installReleaseVibration(
     val releaseKey = key.getDeclaredMethod("e")
     val parentView = key.getDeclaredMethod("W")
     val clickable = key.getDeclaredMethod("p")
-    val stockVibrationEnabled = feedback.getDeclaredMethod("U2")
+    val stockVibrationEnabled = feedback.getDeclaredMethod(version.select("U2", "V2"))
     val feedbackInstance by lazy { feedback.getDeclaredField("a").get(null) }
     val release = ThreadLocal<ReleaseVibration>()
 
@@ -281,10 +288,4 @@ private fun synthesizeTileClick(sample: Sample): ByteArray {
     return wave.array()
 }
 
-// String resource IDs verified in WeType 4.0.2 (60201).
-private const val SOUND_ACTION = 2131821162
-private const val SOUND_CLICK = 2131821163
-private const val SOUND_CLICK_ANDROID_14 = 2131821164
-private const val SOUND_CLICK_NEO9 = 2131821165
-private const val SOUND_DELETE = 2131821166
 private const val MAX_SAMPLE_BYTES = 1_048_576L

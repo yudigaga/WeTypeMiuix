@@ -104,7 +104,17 @@ private val drawablePlatformColors = intArrayOf(
     android.R.color.system_surface_container_highest_dark,
 )
 
-// Original resource IDs from the WeType 60201 target table and the supplied v27 overlay.
+// The overlay uses the 4.0.2 drawable table. Each range has a constant shift in 4.0.5's R.drawable.
+internal fun WeTypeVersion.monetDrawableKey(id: Int): Int = when (this) {
+    WeTypeVersion.V402 -> id
+    WeTypeVersion.V405 -> when (id) {
+        in 0x7f0800a7..0x7f08012f -> id - 2
+        in 0x7f080161..0x7f08031c -> id - 3
+        in 0x7f08038b..0x7f08039a -> id - 9
+        else -> 0
+    }
+}
+
 internal fun weTypeMonetDrawable(resourceId: Int): Int = when (resourceId) {
     0x7f0800a5 -> R.drawable.wetype_monet_cs
     0x7f08012c -> R.drawable.wetype_monet_icon_app_plus_setup_sticker

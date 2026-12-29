@@ -9,13 +9,10 @@ import android.text.InputFilter
 import android.text.InputType
 import android.text.TextUtils
 import android.util.Log
-import android.util.TypedValue
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
@@ -608,46 +605,51 @@ private class FilteredClipboardPanel(
         bar.minimumWidth = 0
         bar.layoutParams = bar.layoutParams.apply { width = 0 }
         palette?.let { bar.backgroundTintList = ColorStateList.valueOf(it.control) }
-        val clipboardFilters = installTabs(bar, clipboard, phrase, categories, { category }) { filter ->
+        val clipboardFilters = ClipboardCategoryTabs(bar.context, categories, category, titleColor, palette) { filter ->
             category = filter
+            headerPage?.invoke()
             adapterRef.get()?.let { adapter ->
                 binding.closeRows.invoke(adapter)
                 binding.notifyChanged.invoke(adapter)
             }
         }
         val phraseTabs = categories.filter { it == null || it == MiuiClipboardCategory.Text || it == MiuiClipboardCategory.Link }
-        val phraseFilters = installTabs(bar, clipboard, phrase, phraseTabs, { phraseCategory }) { filter ->
+        val phraseFilters = ClipboardCategoryTabs(bar.context, phraseTabs, phraseCategory, titleColor, palette) { filter ->
             phraseCategory = filter
             phraseAdapter()?.let { adapter ->
                 binding.phrase.closeRows.invoke(adapter)
                 binding.notifyChanged.invoke(adapter)
             }
         }
+        bar.addView(clipboardFilters, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        bar.addView(phraseFilters, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         clipboard.visibility = View.GONE
         phrase.visibility = View.GONE
 
         val index = title.indexOfChild(clear)
         val clearParams = clear.layoutParams
-        val actionRow = LinearLayout(title.context).apply {
-            id = clear.id
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val iconSize = title.dp(36)
-        val switchPage = MiuiClipboardModeButton(title.context, palette?.accent ?: titleColor).apply {
+        val color = palette?.accent ?: titleColor
+        val actionRow = ClipboardActionRow(title.context, color, palette?.control).apply { id = clear.id }
+        val switchPage = MiuiClipboardModeButton(title.context, color).apply {
             setOnClickListener {
                 controller.finish(popup)
                 (popup as View.OnClickListener).onClick(if (clipboard.isSelected) phrase else clipboard)
             }
         }
         val margins = container.layoutParams as? FrameLayout.LayoutParams
-        val search = if (showSearch && margins != null) ClipboardSearchButton(title.context, palette?.accent ?: titleColor) else null
+        val search = if (showSearch && margins != null) ClipboardSearchButton(title.context, color) else null
         title.removeView(clear)
         clear.id = View.NO_ID
-        clear.setOnClickListener { (popup as View.OnClickListener).onClick(actionRow) }
-        actionRow.addView(switchPage, LinearLayout.LayoutParams(iconSize, iconSize))
-        if (search != null) actionRow.addView(search, LinearLayout.LayoutParams(iconSize, iconSize))
-        val manage = clipboardManageButton(ime, palette?.accent ?: titleColor, true, marks,
+        clear.scaleType = ImageView.ScaleType.FIT_CENTER
+        val inset = title.dp(7)
+        clear.setPadding(inset, inset, inset, inset)
+        fun allowClear() = !searching && (!clipboard.isSelected || (category == null && !marks.filtered))
+        clear.setOnClickListener {
+            if (allowClear()) (popup as View.OnClickListener).onClick(actionRow)
+        }
+        actionRow.addAction(switchPage)
+        if (search != null) actionRow.addAction(search)
+        val manage = clipboardManageButton(ime, color, true, marks,
             all = { adapterRef.get()?.let { binding.source(it).toTypedArray().filterNotNull().map(::entry) }.orEmpty() },
             visible = { refresh(); rows.map(::entry) },
             remove = ::delete,
@@ -655,8 +657,8 @@ private class FilteredClipboardPanel(
             adapterRef.get()?.let { binding.notifyChanged.invoke(it) }
             headerPage?.invoke()
         }
-        actionRow.addView(manage, LinearLayout.LayoutParams(title.dp(42), iconSize))
-        actionRow.addView(clear, LinearLayout.LayoutParams(clearParams.width, clearParams.height))
+        actionRow.addAction(manage)
+        actionRow.addAction(clear)
         clearParams.width = ViewGroup.LayoutParams.WRAP_CONTENT
         clearParams.height = ViewGroup.LayoutParams.WRAP_CONTENT
         title.addView(actionRow, index, clearParams)
@@ -664,11 +666,18 @@ private class FilteredClipboardPanel(
         if (search != null && margins != null) installSearch(bar, title, container, margins, ime, controller, search, titleColor)
         headerPage = {
             val isClipboard = clipboard.isSelected
+            val clearVisibility = if (allowClear()) View.VISIBLE else View.GONE
+            if (actionRow.isLaidOut &&
+                (clear.visibility != clearVisibility || (clipboardFilters.visibility == View.VISIBLE) != isClipboard)
+            ) title.animateClipboardChange()
             clipboardFilters.visibility = if (isClipboard) View.VISIBLE else View.GONE
             phraseFilters.visibility = if (isClipboard) View.GONE else View.VISIBLE
             manage.visibility = if (isClipboard && !searching) View.VISIBLE else View.GONE
-            clear.visibility = if (isClipboard && marks.filtered) View.GONE else View.VISIBLE
-            if (!searching) search?.contentDescription = if (isClipboard) "搜索剪贴板" else "搜索常用语"
+            clear.visibility = clearVisibility
+            if (!searching && search != null) {
+                search.contentDescription = if (isClipboard) "搜索剪贴板" else "搜索常用语"
+                search.tooltipText = search.contentDescription
+            }
             switchPage.showPhrasesTarget(isClipboard)
         }
         updateHeader()
@@ -725,17 +734,18 @@ private class FilteredClipboardPanel(
             }
             val bottomMargin = margins.bottomMargin
             fun restore() {
+                title.animateClipboardChange()
                 searching = false
                 input.text.clear()
                 input.visibility = View.GONE
                 bar.visibility = View.VISIBLE
                 search.showClose(false)
-                search.contentDescription = if (showingPhrases) "搜索常用语" else "搜索剪贴板"
                 margins.bottomMargin = bottomMargin
                 container.layoutParams = margins
                 headerPage?.invoke()
                 applyQuery("")
             }
+            title.animateClipboardChange()
             searching = true
             headerPage?.invoke()
             input.hint = if (showingPhrases) "搜索常用语或应用" else "搜索正文、文件名或应用"
@@ -751,58 +761,6 @@ private class FilteredClipboardPanel(
                 Toast.makeText(bar.context, "当前键盘窗口无法打开搜索框", Toast.LENGTH_SHORT).show()
             }
         }
-    }
-
-    private fun installTabs(
-        bar: LinearLayout,
-        clipboard: TextView,
-        phrase: TextView,
-        categories: List<MiuiClipboardCategory?>,
-        selected: () -> MiuiClipboardCategory?,
-        onSelect: (MiuiClipboardCategory?) -> Unit,
-    ): View {
-        val selectedTypeface = clipboard.typeface
-        val idleTypeface = phrase.typeface
-        val tabsRow = LinearLayout(bar.context).apply { gravity = Gravity.CENTER_VERTICAL }
-        val filters = HorizontalScrollView(bar.context).apply {
-            isFillViewport = true
-            isHorizontalScrollBarEnabled = false
-            addView(tabsRow, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        }
-        bar.addView(filters, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        val tabs = categories.map { filter ->
-            TextView(bar.context).apply {
-                text = filter?.label ?: "全部"
-                setTextSize(TypedValue.COMPLEX_UNIT_PX, clipboard.textSize)
-                setTextColor(palette?.tabText ?: clipboard.textColors)
-                gravity = clipboard.gravity
-                isSingleLine = true
-                ellipsize = TextUtils.TruncateAt.END
-                isFocusable = true
-                val span = dp(4)
-                setPaddingRelative(span, clipboard.paddingTop, span, clipboard.paddingBottom)
-                background = palette?.tabBackground(dp(12).toFloat())
-                    ?: clipboard.background?.constantState?.newDrawable(resources, context.theme)?.mutate()
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, clipboard.layoutParams.height, 1f)
-                tabsRow.addView(this)
-            }
-        }
-        fun updateTabs() {
-            tabs.forEachIndexed { index, tab ->
-                tab.isSelected = categories[index] == selected()
-                tab.typeface = if (tab.isSelected) selectedTypeface else idleTypeface
-            }
-        }
-        tabs.forEachIndexed { index, tab ->
-            tab.setOnClickListener {
-                val filter = categories[index]
-                if (filter == selected()) return@setOnClickListener
-                onSelect(filter)
-                updateTabs()
-            }
-        }
-        updateTabs()
-        return filters
     }
 }
 

@@ -28,6 +28,7 @@ import local.wetypemiuix.Settings
 internal class BottomBar(
     private val prefs: SharedPreferences,
     private val nativePanels: NativePanels,
+    private val version: WeTypeVersion,
 ) {
     private var attachedBar: WeakReference<AttachedBar>? = null
     private var candidateView: WeakReference<RelativeLayout>? = null
@@ -62,7 +63,7 @@ internal class BottomBar(
         }
 
         current?.dispose()
-        val bar = AttachedBar(service, view, prefs, nativePanels)
+        val bar = AttachedBar(service, view, prefs, nativePanels, version)
         attachedBar = WeakReference(bar)
         bar.start()
         bar.update(candidateView?.get())
@@ -112,7 +113,21 @@ internal class BottomBar(
         val inputView: ViewGroup,
         private val prefs: SharedPreferences,
         private val nativePanels: NativePanels,
+        version: WeTypeVersion,
     ) : View.OnAttachStateChangeListener {
+        private val dockedKeyboardContainerId = version.select(2131296985, 2131297020)
+        private val toolbarId = version.select(2131296706, 2131296741)
+        private val toolbarConfirmId = version.select(2131296690, 2131296726)
+        private val hideButtonId = version.select(2131296691, 2131296727)
+        private val settingToolbarId = version.select(2131297534, 2131297569)
+        private val logoId = version.select(2131297066, 2131297101)
+        private val logoContainerId = version.select(2131297065, 2131297100)
+        private val logoGuideId = version.select(2131297739, 2131297774)
+        private val rightContainerId = version.select(2131297342, 2131297377)
+        private val packUpId = version.select(2131297216, 2131297251)
+        private val strikeContainerId = version.select(2131297595, 2131297630)
+        private val strikeTextId = version.select(2131297597, 2131297632)
+        private val strikeSuffixId = version.select(2131297229, 2131297264)
         private val row = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -164,16 +179,16 @@ internal class BottomBar(
                 return
             }
 
-            val toolbar = candidate.findViewById<ViewGroup>(HOST_TOOLBAR)
+            val toolbar = candidate.findViewById<ViewGroup>(toolbarId)
             if (toolbar == null || !toolbar.isShown || !toolbar.getGlobalVisibleRect(toolbarBounds) || hasNativeContent(candidate)) {
                 row.visibility = View.GONE
                 return
             }
 
             var start = hostBounds.left
-            val logo = candidate.findViewById<View>(HOST_LOGO)
+            val logo = candidate.findViewById<View>(logoId)
             if (logo != null && logo.isShown && logo.alpha > 0f) {
-                val logoContainer = candidate.findViewById<View>(HOST_LOGO_CONTAINER)
+                val logoContainer = candidate.findViewById<View>(logoContainerId)
                 if (logoContainer != null && logoContainer.getGlobalVisibleRect(bounds)) start = bounds.right
             }
             val end = nativeControlsStart(candidate, toolbar)
@@ -225,14 +240,14 @@ internal class BottomBar(
             }
 
         private fun hasNativeContent(candidate: RelativeLayout): Boolean {
-            if (candidate.findViewById<View>(HOST_SETTING_TOOLBAR)?.isShown == true ||
-                candidate.findViewById<View>(HOST_TOOLBAR_CONFIRM)?.isShown == true ||
-                candidate.findViewById<View>(HOST_LOGO_GUIDE)?.isShown == true
+            if (candidate.findViewById<View>(settingToolbarId)?.isShown == true ||
+                candidate.findViewById<View>(toolbarConfirmId)?.isShown == true ||
+                candidate.findViewById<View>(logoGuideId)?.isShown == true
             ) return true
 
-            if (candidate.findViewById<View>(HOST_STRIKE_CONTAINER)?.isShown == true) {
-                val strike = candidate.findViewById<View>(HOST_STRIKE_TEXT)
-                val suffix = candidate.findViewById<View>(HOST_STRIKE_SUFFIX) as? TextView
+            if (candidate.findViewById<View>(strikeContainerId)?.isShown == true) {
+                val strike = candidate.findViewById<View>(strikeTextId)
+                val suffix = candidate.findViewById<View>(strikeSuffixId) as? TextView
                 if (suffix?.isShown == true && suffix.text.isNotEmpty()) return true
                 if (strike?.isShown == true) {
                     val composing = try {
@@ -280,7 +295,7 @@ internal class BottomBar(
                 }
                 if (firstIcon < toolbarBounds.right) start = firstIcon
             }
-            for (id in intArrayOf(HOST_HIDE_BUTTON, HOST_RIGHT_CONTAINER, HOST_PACK_UP)) {
+            for (id in intArrayOf(hideButtonId, rightContainerId, packUpId)) {
                 val button = candidate.findViewById<View>(id)
                 if (button?.isShown == true && button.getGlobalVisibleRect(bounds) &&
                     bounds.bottom > toolbarBounds.top && bounds.top < toolbarBounds.bottom
@@ -317,7 +332,7 @@ internal class BottomBar(
         private fun dockedKeyboard(): View? {
             val layout = inputView.getChildAt(0) ?: return null
             if (layout.javaClass.name in NON_DOCKED_CLASSES) return null
-            return layout.findViewById<View>(DOCKED_KEYBOARD_CONTAINER)?.takeIf { it.isShown }
+            return layout.findViewById<View>(dockedKeyboardContainerId)?.takeIf { it.isShown }
         }
 
         private fun addButtons(layout: BottomBarLayout) {
@@ -383,20 +398,6 @@ internal class BottomBar(
         }
 
         companion object {
-            // Stock WeType 4.0.2 (60201) keyboard and candidate layout resource IDs.
-            private const val DOCKED_KEYBOARD_CONTAINER = 2131296985
-            private const val HOST_TOOLBAR = 2131296706
-            private const val HOST_TOOLBAR_CONFIRM = 2131296690
-            private const val HOST_HIDE_BUTTON = 2131296691
-            private const val HOST_SETTING_TOOLBAR = 2131297534
-            private const val HOST_LOGO = 2131297066
-            private const val HOST_LOGO_CONTAINER = 2131297065
-            private const val HOST_LOGO_GUIDE = 2131297739
-            private const val HOST_RIGHT_CONTAINER = 2131297342
-            private const val HOST_PACK_UP = 2131297216
-            private const val HOST_STRIKE_CONTAINER = 2131297595
-            private const val HOST_STRIKE_TEXT = 2131297597
-            private const val HOST_STRIKE_SUFFIX = 2131297229
             private const val HOST_CANDIDATE_CONTAINER = 2131296488
             private const val HOST_NORMAL_CANDIDATE_CONTAINER = 2131296510
             private const val HOST_ASSOCIATION = 2131296396

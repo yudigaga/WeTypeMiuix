@@ -129,14 +129,15 @@ class WeTypeModule : XposedModule() {
     @Suppress("DEPRECATION")
     private fun installHooks(context: InputMethodService, service: Class<*>, loader: ClassLoader) {
         HookReporter.bind(context)
-        val versionCode = try {
-            context.packageManager.getPackageInfo(PACKAGE_NAME, 0).longVersionCode
+        val info = try {
+            context.packageManager.getPackageInfo(PACKAGE_NAME, 0)
         } catch (error: PackageManager.NameNotFoundException) {
             log(Log.WARN, TAG, "Could not verify the WeType package version", error)
             return
         }
-        if (versionCode != HOST_VERSION) {
-            log(Log.INFO, TAG, "WeType version $versionCode is outside this module's supported version")
+        val version = WeTypeVersion.resolve(info.versionName, info.longVersionCode)
+        if (version == null) {
+            log(Log.INFO, TAG, "Unsupported WeType version ${info.versionName} (${info.longVersionCode})")
             return
         }
 
@@ -151,11 +152,11 @@ class WeTypeModule : XposedModule() {
             return
         }
 
-        val panels = NativePanels(loader)
-        val bottomBar = BottomBar(preferences, panels)
+        val panels = NativePanels(loader, version)
+        val bottomBar = BottomBar(preferences, panels, version)
         val searchHooks = mutableListOf<XposedInterface.HookHandle>()
         val clipboardSearch = try {
-            MiuiClipboardInlineSearch(service).also { search ->
+            MiuiClipboardInlineSearch(service, version).also { search ->
                 search.install { method, callback -> searchHooks += hook(method).intercept(callback) }
             }
         } catch (error: ReflectiveOperationException) {
@@ -172,10 +173,10 @@ class WeTypeModule : XposedModule() {
         installMiuiImeBottom(preferences, service, loader, bottomBar, PACKAGE_NAME, clipboardSearch, monetAssets) { targetLoader ->
             if (attachments.get() == null) attachments.compareAndSet(null, WeTypeClipboardFiles(targetLoader))
         }
-        if (installWeTypeClipboardRetention(loader, preferences)) HookReporter.ready(HookFeature.LocalHistory)
+        if (installWeTypeClipboardRetention(loader, version, preferences)) HookReporter.ready(HookFeature.LocalHistory)
         if (clipboardSearch != null) {
             try {
-                val installed = installWeTypeClipboardPanel(loader, { currentService?.get() }, preferences, panels, clipboardSearch,
+                val installed = installWeTypeClipboardPanel(loader, version, { currentService?.get() }, preferences, panels, clipboardSearch,
                     installWeTypeClipboardSource(loader, context), attachments::get)
                 if (installed) HookReporter.ready(HookFeature.Clipboard)
             } catch (error: ReflectiveOperationException) {
@@ -184,11 +185,11 @@ class WeTypeModule : XposedModule() {
         }
         installInputViewHooks(onCreateInputView, onWindowShown, preferences, bottomBar)
         installCandidateToolbarHook(loader, preferences, bottomBar)
-        if (installAppearanceHooks(loader, preferences, context, monetAssets)) HookReporter.ready(HookFeature.Monet)
+        if (installAppearanceHooks(loader, version, preferences, context, monetAssets)) HookReporter.ready(HookFeature.Monet)
         installNativeBlur(loader, preferences)
-        installClipboardAppearance(loader, preferences)
+        installClipboardAppearance(loader, version, preferences)
         try {
-            installFeedbackHooks(this, loader, preferences, context.applicationContext)
+            installFeedbackHooks(this, loader, version, preferences, context.applicationContext)
             HookReporter.ready(HookFeature.Feedback)
         } catch (error: ReflectiveOperationException) {
             moduleLog(preferences, Log.WARN, "WeType feedback methods could not be resolved", error)
@@ -196,7 +197,7 @@ class WeTypeModule : XposedModule() {
             moduleLog(preferences, Log.WARN, "WeType feedback hooks could not be installed", error)
         }
         try {
-            val doublePin = WeTypeDoublePinScheme(loader)
+            val doublePin = WeTypeDoublePinScheme(loader, version)
             installSwipeHooks(this, loader, preferences, panels, doublePin, { clipboardSearch?.isEditing() == true }) {
                 currentService?.get()
             }
@@ -207,7 +208,7 @@ class WeTypeModule : XposedModule() {
         } catch (error: HookFailedError) {
             moduleLog(preferences, Log.WARN, "WeType gesture hooks could not be installed", error)
         }
-        moduleLog(preferences, Log.INFO, "MIUI/HyperOS module initialized for WeType $versionCode (${loader.javaClass.simpleName})")
+        moduleLog(preferences, Log.INFO, "MIUI/HyperOS module initialized for WeType ${version.versionName} (${info.longVersionCode}, ${loader.javaClass.simpleName})")
     }
 
     private fun installCandidateToolbarHook(

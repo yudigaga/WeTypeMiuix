@@ -7,8 +7,10 @@ import android.util.Log
 import android.view.View
 import java.lang.reflect.Method
 
-internal class NativePanels(private val loader: ClassLoader) {
+internal class NativePanels(private val loader: ClassLoader, private val version: WeTypeVersion) {
     private data class PhrasePanel(val manager: Any, val keyboardType: Any, val show: Method)
+
+    private val heightAdjustAction = version.select(2131297394, 2131297429)
 
     private val phrasePanel by lazy {
         val manager = Class.forName("com.tencent.wetype.plugin.hld.model.N", false, loader)
@@ -16,7 +18,7 @@ internal class NativePanels(private val loader: ClassLoader) {
         val phraseType = keyboard.enumConstants?.firstOrNull { (it as Enum<*>).name == "CustomPhraseAndClipboard" }
             ?: throw NoSuchFieldException("CustomPhraseAndClipboard")
         val instance = manager.getField("a").get(null) ?: throw NoSuchFieldException("N.a")
-        PhrasePanel(instance, phraseType, manager.getMethod("n3", keyboard, Bundle::class.java))
+        PhrasePanel(instance, phraseType, manager.getMethod(version.select("n3", "p3"), keyboard, Bundle::class.java))
     }
 
     private val settingsAction by lazy {
@@ -31,11 +33,11 @@ internal class NativePanels(private val loader: ClassLoader) {
 
     fun openTypingKeyboard(service: InputMethodService): Boolean = openWhenShown(service) {
         val panel = phrasePanel
-        panel.manager.javaClass.getMethod("Q2", Boolean::class.javaPrimitiveType!!).invoke(panel.manager, false)
+        panel.manager.javaClass.getMethod(version.select("Q2", "S2"), Boolean::class.javaPrimitiveType!!).invoke(panel.manager, false)
     }
 
     fun openLayoutEditor(service: InputMethodService, anchor: View): Boolean = openWhenShown(service) {
-        settingsAction.invoke(null, service, anchor, HEIGHT_ADJUST_ACTION, 0L, null)
+        settingsAction.invoke(null, service, anchor, heightAdjustAction, 0L, null)
     }
 
     private fun openTabs(service: InputMethodService, tab: Int): Boolean = openWhenShown(service) {
@@ -59,6 +61,5 @@ internal class NativePanels(private val loader: ClassLoader) {
         const val TAG = "WeTypeMiuix"
         const val CLIPBOARD_TAB = 0
         const val PHRASES_TAB = 1
-        const val HEIGHT_ADJUST_ACTION = 2131297394
     }
 }

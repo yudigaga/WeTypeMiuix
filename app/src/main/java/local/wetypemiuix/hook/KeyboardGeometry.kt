@@ -36,24 +36,24 @@ internal class KeyboardHeightScale(private val light: Int, private val dark: Int
     }
 }
 
-internal fun XposedInterface.installKeyboardHeight(loader: ClassLoader, appearance: ActiveAppearance) {
+internal fun XposedInterface.installKeyboardHeight(loader: ClassLoader, version: WeTypeVersion, appearance: ActiveAppearance) {
     val light = appearance.int(Settings.KEY_HEIGHT_SCALE, false)
     val dark = appearance.int(Settings.KEY_HEIGHT_SCALE, true)
     if (light == 100 && dark == 100) return
     val scale = KeyboardHeightScale(light, dark, appearance.night)
-    val metrics = loader.hostType("utils.l1")
+    val metrics = loader.loadClass(version.metricsClass)
     val keyboardType = loader.hostType("keyboard.t")
-    val padding = metrics.getDeclaredMethod("G0", keyboardType)
-    val minHeight = metrics.getDeclaredMethod("U0", keyboardType)
-    val maxHeight = metrics.getDeclaredMethod("O0", keyboardType)
-    val adjusting = metrics.getDeclaredMethod("I1")
-    val large = metrics.getDeclaredMethod("V1")
+    val padding = metrics.getDeclaredMethod(version.select("G0", "I0"), keyboardType)
+    val minHeight = metrics.getDeclaredMethod(version.select("U0", "W0"), keyboardType)
+    val maxHeight = metrics.getDeclaredMethod(version.select("O0", "Q0"), keyboardType)
+    val adjusting = metrics.getDeclaredMethod(version.select("I1", "K1"))
+    val large = metrics.getDeclaredMethod(version.select("V1", "X1"))
     val floatMode = loader.hostType("float.f")
     val floatInstance = floatMode.getDeclaredField("a")
-    val floating = floatMode.getDeclaredMethod("V")
-    val settings = loader.hostType("utils.h1")
+    val floating = floatMode.getDeclaredMethod(version.select("V", "X"))
+    val settings = loader.loadClass(version.settingsClass)
     val settingsInstance = settings.getDeclaredField("a")
-    val oneHanded = settings.getDeclaredMethod("p2")
+    val oneHanded = settings.getDeclaredMethod(version.select("p2", "q2"))
     val newPadding = padding.returnType.getDeclaredConstructor()
     val height = padding.returnType.getField("d")
     val otherDimensions = ('e'..'l').map { padding.returnType.getField(it.toString()) }
@@ -62,10 +62,10 @@ internal fun XposedInterface.installKeyboardHeight(loader: ClassLoader, appearan
         floating.invoke(floatInstance.get(null)) != true && oneHanded.invoke(settingsInstance.get(null)) != true
 
     if (light != dark) {
-        // WeType's layout cache key omits night mode. H2 is its native size and position refresh.
+        // WeType's layout cache key omits night mode, so a mode change needs a native layout refresh.
         val config = loader.hostType("WxHldService").getDeclaredMethod("onConfigurationChanged", Configuration::class.java)
         val instance = metrics.getDeclaredField("a")
-        val resize = metrics.getDeclaredMethod("H2")
+        val resize = metrics.getDeclaredMethod(version.select("H2", "J2"))
         hook(config).intercept { chain ->
             val mode = (chain.getArg(0) as Configuration).uiMode and Configuration.UI_MODE_NIGHT_MASK
             val changed = mode != Configuration.UI_MODE_NIGHT_UNDEFINED &&
@@ -79,7 +79,7 @@ internal fun XposedInterface.installKeyboardHeight(loader: ClassLoader, appearan
         }
     }
 
-    // The host uses G0 for both its layout and hit testing. Never edit the cached padding instance.
+    // Layout and hit testing share the cached padding instance.
     hook(padding).intercept { chain ->
         val original = chain.proceed() ?: return@intercept null
         val percent = scale.percent

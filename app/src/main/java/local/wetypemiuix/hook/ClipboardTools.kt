@@ -32,21 +32,12 @@ internal fun clipboardManageButton(
     visible: () -> List<ClipboardEntry>,
     remove: (ClipboardEntry) -> Boolean,
     refresh: () -> Unit,
-): TextView {
-    val button = TextView(ime).apply {
-        textSize = 13f
-        setTextColor(color)
-        gravity = Gravity.CENTER
-        isSingleLine = true
-    }
-    fun label() {
-        button.text = if (marks.filtered) "筛选" else "管理"
-        button.contentDescription = if (marks.filtered) "剪贴板管理，筛选已开启" else "剪贴板管理"
-    }
-    label()
+): ClipboardActionButton {
+    val button = ClipboardActionButton(ime, color, ClipboardGlyph.Manage, "剪贴板管理")
+    if (marks.filtered) button.showFilter(true)
     button.setOnClickListener {
         fun update() {
-            label()
+            if (button.isSelected != marks.filtered) button.showFilter(marks.filtered)
             refresh()
         }
         val rows = all()
@@ -166,6 +157,7 @@ private class ClipboardBatchWindow(
         val color = TypedValue()
         val background = if (ime.theme.resolveAttribute(android.R.attr.colorBackground, color, true)) color.data else Color.WHITE
         popup.setBackgroundDrawable(background.toDrawable())
+        popup.animateClipboardPopup()
         popup.isOutsideTouchable = true
         val top = LinearLayout(ime).apply { gravity = Gravity.CENTER_VERTICAL }
         top.addView(header, LinearLayout.LayoutParams(0, dp(40), 1f))
@@ -208,6 +200,7 @@ private class ClipboardBatchWindow(
         adapter.notifyDataSetChanged()
         val selected = selection.selected
         val count = selected.size
+        actions.animateClipboardChange()
         actions.removeAllViews()
         fun add(title: String, run: () -> Unit) = actions.addView(action(title, run))
         if (selection.confirming) {

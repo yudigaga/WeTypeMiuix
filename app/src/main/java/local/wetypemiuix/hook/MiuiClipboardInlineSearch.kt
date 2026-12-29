@@ -14,16 +14,16 @@ import android.widget.PopupWindow
 import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Executable
 
-internal class MiuiClipboardInlineSearch(service: Class<*>) {
+internal class MiuiClipboardInlineSearch(service: Class<*>, version: WeTypeVersion) {
     private val editText = Class.forName(
         "com.tencent.wetype.plugin.hld.view.imeedittext.ImeEditText", false, service.classLoader,
     ).getConstructor(Context::class.java)
     private val localConnection = editText.declaringClass.getMethod("getImeInputConnection")
-    private val routeConnection = service.getDeclaredMethod("B", Boolean::class.javaPrimitiveType!!)
-    private val routeEditor = service.getDeclaredMethod("y", Boolean::class.javaPrimitiveType!!)
-    private val hasLocalEditor = service.getDeclaredMethod("F")
-    private val keyboardView = service.getDeclaredMethod("u")
-    private val switchEditor = service.getDeclaredMethod("c0", Boolean::class.javaPrimitiveType!!)
+    private val routeConnection = service.getDeclaredMethod(version.select("B", "D"), Boolean::class.javaPrimitiveType!!)
+    private val routeEditor = service.getDeclaredMethod(version.select("y", "z"), Boolean::class.javaPrimitiveType!!)
+    private val hasLocalEditor = service.getDeclaredMethod(version.select("F", "H"))
+    private val keyboardView = service.getDeclaredMethod(version.select("u", "v"))
+    private val switchEditor = service.getDeclaredMethod(version.select("c0", "d0"), Boolean::class.javaPrimitiveType!!)
     private val startInput = service.getDeclaredMethod("onStartInput", EditorInfo::class.java, Boolean::class.javaPrimitiveType!!)
     private val hideWindow = service.getDeclaredMethod("onWindowHidden")
 

@@ -18,6 +18,7 @@ import local.wetypemiuix.keyboardPalette
 
 internal fun XposedInterface.installAppearanceHooks(
     loader: ClassLoader,
+    version: WeTypeVersion,
     preferences: SharedPreferences,
     context: InputMethodService,
     monetAssets: HostMonetAssets,
@@ -25,16 +26,16 @@ internal fun XposedInterface.installAppearanceHooks(
     val app = context.applicationContext
     val appearance = ActiveAppearance(preferences, app)
     installAppearanceHook(preferences, "keyboard height") {
-        installKeyboardHeight(loader, appearance)
+        installKeyboardHeight(loader, version, appearance)
     }
     installAppearanceHook(preferences, "key spacing and press animation") {
         installKeyRendering(loader, appearance)
     }
     installAppearanceHook(preferences, "key corners") {
         val key = Class.forName("$HOST.keyboard.selfdraw.j", false, loader)
-        val metrics = Class.forName("$HOST.utils.l1", false, loader)
+        val metrics = Class.forName(version.metricsClass, false, loader)
         val metricsInstance = metrics.getDeclaredField("a")
-        val scaleRadius = metrics.getDeclaredMethod("y1", Int::class.javaPrimitiveType)
+        val scaleRadius = metrics.getDeclaredMethod(version.select("y1", "A1"), Int::class.javaPrimitiveType)
         val setRadius = key.getDeclaredMethod("x0", Int::class.javaPrimitiveType)
         hook(setRadius).intercept { chain ->
             val radius = appearance.int(Settings.KEY_KEY_CORNER)
@@ -48,7 +49,7 @@ internal fun XposedInterface.installAppearanceHooks(
     }
 
     installAppearanceHook(preferences, "pressed bubble corners") {
-        val dimensions = Class.forName("$HOST.floatview.l", false, loader)
+        val dimensions = Class.forName(version.select("$HOST.floatview.l", "$HOST.floatview.o"), false, loader)
         val padding = Class.forName("$HOST.model.Q", false, loader)
         val dimensionsParameters = listOf(Int::class.javaPrimitiveType!!) +
             List(7) { Float::class.javaPrimitiveType!! } +
@@ -67,8 +68,8 @@ internal fun XposedInterface.installAppearanceHooks(
     }
 
     installAppearanceHook(preferences, "short-press previews") {
-        val feedback = Class.forName("$HOST.utils.h1", false, loader)
-        val previewEnabled = feedback.getDeclaredMethod("h2")
+        val feedback = Class.forName(version.settingsClass, false, loader)
+        val previewEnabled = feedback.getDeclaredMethod(version.select("h2", "i2"))
         hook(previewEnabled).intercept { chain ->
             if (preferences.getBoolean(Settings.KEY_HIDE_KEY_PREVIEW, false)) false else chain.proceed()
         }
@@ -96,7 +97,9 @@ internal fun XposedInterface.installAppearanceHooks(
 
     installAppearanceHook(preferences, "toolbar logo") {
         val toolbar = Class.forName("$HOST.candidate.ImeCandidateView", false, loader)
-        val applyLogo = toolbar.getDeclaredMethod("Y1", Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
+        val applyLogo = toolbar.getDeclaredMethod(
+            version.select("Y1", "a2"), Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
+        )
         val logoView = toolbar.getDeclaredMethod("getLogoIv").apply { isAccessible = true }
         val originalAlphas = WeakHashMap<View, Float>()
         hook(applyLogo).intercept { chain ->
@@ -117,11 +120,11 @@ internal fun XposedInterface.installAppearanceHooks(
     }
 
     val resourceColors = installAppearanceHook(preferences, "Monet resource colors") {
-        installMonetResourceColors(loader, preferences, monetAssets)
+        installMonetResourceColors(loader, version, preferences, monetAssets)
     }
 
     val inputInset = installAppearanceHook(preferences, "Monet input view inset fill") {
-        installMonetInputInsetFill(loader, preferences, monetAssets)
+        installMonetInputInsetFill(loader, version, preferences, monetAssets)
     }
 
     val candidatePalette = installAppearanceHook(preferences, "Monet candidate palette") {
@@ -160,12 +163,12 @@ internal fun XposedInterface.installAppearanceHooks(
     }
 
     installAppearanceHook(preferences, "candidate text size") {
-        val sizes = Class.forName("$HOST.utils.R0", false, loader)
+        val sizes = Class.forName(version.select("$HOST.utils.R0", "$HOST.utils.W0"), false, loader)
         val textSize = sizes.getDeclaredMethod("n", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
         hook(textSize).intercept { chain ->
             val size = chain.proceed() as Float
             val percent = appearance.int(Settings.KEY_CANDIDATE_TEXT_SCALE)
-            if (percent == 100 || !isCandidateSizeCaller()) size else size * (percent / 100f)
+            if (percent == 100 || !isCandidateSizeCaller(sizes.name)) size else size * (percent / 100f)
         }
     }
     return resourceColors && inputInset && candidatePalette
@@ -216,10 +219,10 @@ private class PinyinPadding(private var stockStart: Int) {
     }
 }
 
-private fun isCandidateSizeCaller(): Boolean {
-    // The host also uses R0.n for its file-transfer panel.
+private fun isCandidateSizeCaller(sizesClass: String): Boolean {
+    // The host also uses the same sizing method for its file-transfer panel.
     val caller = Thread.currentThread().stackTrace.firstOrNull {
-        it.className.startsWith("$HOST.") && it.className != "$HOST.utils.R0"
+        it.className.startsWith("$HOST.") && it.className != sizesClass
     }?.className ?: return false
     val hostType = caller.substringBefore('$')
     return hostType.startsWith("$HOST.candidate.") ||
@@ -334,11 +337,11 @@ private inline fun XposedInterface.installAppearanceHook(
         install()
         return true
     } catch (failure: ReflectiveOperationException) {
-        moduleLog(preferences, Log.WARN, "Could not resolve $name for WeType 4.0.2", failure)
+        moduleLog(preferences, Log.WARN, "Could not resolve $name for WeType", failure)
     } catch (failure: HookFailedError) {
-        moduleLog(preferences, Log.WARN, "Could not install $name for WeType 4.0.2", failure)
+        moduleLog(preferences, Log.WARN, "Could not install $name for WeType", failure)
     } catch (failure: LinkageError) {
-        moduleLog(preferences, Log.WARN, "Could not link $name for WeType 4.0.2", failure)
+        moduleLog(preferences, Log.WARN, "Could not link $name for WeType", failure)
     }
     return false
 }
